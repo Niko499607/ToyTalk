@@ -4,6 +4,16 @@
 const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-US', name: 'English' }, sr: { code: 'sr-RS', name: 'Srpski' } };
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 
+const VERSION = '1.1';
+// Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
+const FEATURES = [
+  { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
+  { id: 'games', icon: '🎮', label: 'Игры', ready: false },
+  { id: 'dance', icon: '💃', label: 'Танцы', ready: false },
+  { id: 'settings', icon: '⚙️', label: 'Настройки', ready: true, parent: true },
+  { id: 'about', icon: 'ℹ️', label: 'О приложении', ready: true, parent: true }
+];
+
 const $app = document.getElementById('app');
 let state = null;
 let puppet = null;          // текущий «оживший» объект (экран игры или настройка глаз)
@@ -63,6 +73,16 @@ function defaultState() {
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.set('state', state), 150); }
 function newToy() {
   return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, pitch: 1.6, rate: 1.0, phrases: [{ t: 'Привет!', lang: 'ru' }] };
+}
+
+/* удержание кнопки (защита от случайных нажатий ребёнка) */
+function bindHold(el, cb, ms = 1450) {
+  let timer = null;
+  const start = e => { e.preventDefault(); el.classList.add('holding'); timer = setTimeout(() => { el.classList.remove('holding'); cb(); }, ms); };
+  const cancel = () => { clearTimeout(timer); el.classList.remove('holding'); };
+  el.addEventListener('pointerdown', start);
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => el.addEventListener(ev, cancel));
+  el.addEventListener('contextmenu', e => e.preventDefault());
 }
 
 /* ---------------- всплывающее сообщение ---------------- */
@@ -256,13 +276,27 @@ function showHome() {
   }
   state.toys.forEach(t => grid.append(h('button', { class: 'tile', onclick: () => showPlay(t.id) }, h('img', { src: t.photo, alt: '' }), h('span', {}, t.name || ' '))));
   const gear = h('button', { class: 'gear', 'aria-label': 'Для родителей' }, '⚙️');
-  let timer = null;
-  const start = e => { e.preventDefault(); gear.classList.add('holding'); timer = setTimeout(() => { gear.classList.remove('holding'); showParent('toys'); }, 1450); };
-  const cancel = () => { clearTimeout(timer); gear.classList.remove('holding'); };
-  gear.addEventListener('pointerdown', start);
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => gear.addEventListener(ev, cancel));
-  gear.addEventListener('contextmenu', e => e.preventDefault());
-  mount(h('div', { class: 'view' }, h('div', { class: 'home-top' }, gear), grid));
+  bindHold(gear, () => showParent('toys'));
+  const menuBtn = h('button', { class: 'gear', 'aria-label': 'Меню', onclick: openMenu }, '☰');
+  mount(h('div', { class: 'view' }, h('div', { class: 'home-top' }, menuBtn, gear), grid));
+}
+
+/* МЕНЮ (слева сверху) */
+function openMenu() {
+  const close = () => ov.remove();
+  const items = FEATURES.map(f => {
+    const b = h('button', { class: 'mi' + (f.ready ? '' : ' soon') },
+      h('span', { class: 'mi-ic' }, f.icon), h('span', { class: 'mi-t' }, f.label),
+      f.parent ? h('span', { class: 'mi-tag' }, '🔒 удерживать') : (f.ready ? null : h('span', { class: 'mi-tag' }, 'скоро')));
+    const go = () => { close(); if (f.id === 'settings') showParent('toys'); else if (f.id === 'about') showParent('about'); else if (f.id === 'toys') showHome(); };
+    if (f.parent) bindHold(b, go);
+    else if (f.ready) b.addEventListener('click', go);
+    else b.addEventListener('click', () => toast('Скоро! ✨'));
+    return b;
+  });
+  const ov = h('div', { class: 'menu-ov', onclick: e => { if (e.target === ov) close(); } },
+    h('div', { class: 'menu-panel' }, h('button', { class: 'menu-x', onclick: close, 'aria-label': 'Закрыть' }, '✕'), h('div', { class: 'menu-h' }, 'Меню'), items));
+  document.body.append(ov);
 }
 
 /* ЭКРАН ИГРЫ */
@@ -289,7 +323,7 @@ function showPlay(id) {
 
 /* РОДИТЕЛЬСКИЙ РАЗДЕЛ */
 function showParent(tab, extra) {
-  const tabs = [['toys', 'Игрушки'], ['shared', 'Общие фразы'], ['voice', 'Голос'], ['backup', 'Копия']];
+  const tabs = [['toys', 'Игрушки'], ['shared', 'Общие фразы'], ['voice', 'Голос'], ['backup', 'Копия'], ['about', 'О приложении']];
   const body = h('div', { class: 'pbody' });
   const bar = h('div', { class: 'tabs' }, tabs.map(([k, n]) => h('button', { class: 'tab' + (k === tab ? ' on' : ''), onclick: () => showParent(k) }, n)));
   mount(h('div', { class: 'view parent' },
@@ -298,6 +332,7 @@ function showParent(tab, extra) {
   if (tab === 'shared') renderShared(body);
   if (tab === 'voice') renderVoice(body);
   if (tab === 'backup') renderBackup(body);
+  if (tab === 'about') renderAbout(body);
 }
 
 function renderToys(body) {
@@ -429,6 +464,13 @@ function renderVoice(body) {
   });
   const all = voices.filter(v => /^(ru|en|sr|hr|bs|sl)/i.test(v.lang));
   body.append(h('details', { class: 'card' }, h('summary', {}, `Все подходящие голоса (${all.length})`), all.map(v => h('div', { class: 'voice' }, `${v.name} — ${v.lang}`))));
+}
+
+/* О ПРИЛОЖЕНИИ */
+function renderAbout(body) {
+  body.append(h('div', { class: 'card' }, h('b', {}, 'Игрушки-говорушки'), h('div', { class: 'hint' }, 'Версия ' + VERSION),
+    h('div', { class: 'hint' }, 'Все данные хранятся только на этом телефоне.')),
+    h('div', { class: 'card' }, h('b', {}, 'В меню'), FEATURES.map(f => h('div', { class: 'voice' }, `${f.icon} ${f.label} — ${f.ready ? 'работает' : 'скоро'}`))));
 }
 
 /* КОПИЯ */

@@ -5,7 +5,7 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Nunito","Segoe UI",s
 button{font:inherit;color:inherit;cursor:pointer}
 .view{position:absolute;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 /* HOME */
-.home-top{display:flex;justify-content:flex-end;padding:14px 16px 0}
+.home-top{display:flex;justify-content:space-between;padding:14px 16px 0}
 .gear{width:54px;height:54px;border-radius:50%;border:0;background:rgba(255,255,255,.55);font-size:26px;position:relative;opacity:.8;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none}
 .gear::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:0;background:rgba(123,92,255,.35);transition:height 0s}
 .gear.holding::after{height:100%;transition:height 1.4s linear}
@@ -48,3 +48,15 @@ input[type=range]{width:100%}
 .msg{padding:8px 10px;border-radius:12px;background:#e8f7ee;margin:8px 0;font-size:14px}
 .msg.warn{background:#fff1d6}
 .voice{font-size:13px;padding:3px 0;border-bottom:1px dashed var(--line)}
+
+/* МЕНЮ */
+.menu-ov{position:fixed;inset:0;background:rgba(60,30,10,.45);z-index:50;display:flex}
+.menu-panel{width:min(82%,340px);height:100%;background:var(--card);padding:calc(env(safe-area-inset-top) + 14px) 16px 20px;overflow:auto;box-shadow:8px 0 30px rgba(0,0,0,.3);animation:slidein .2s ease-out}
+@keyframes slidein{from{transform:translateX(-100%)}to{transform:none}}
+.menu-x{position:absolute;top:calc(env(safe-area-inset-top) + 10px);right:12px;width:42px;height:42px;border-radius:50%;border:0;background:#f1e7d4;font-size:18px}
+.menu-h{font-size:24px;font-weight:800;margin:6px 0 14px}
+.mi{width:100%;display:flex;align-items:center;gap:12px;border:0;background:#fff;border-radius:18px;padding:12px 14px;margin-bottom:10px;text-align:left;position:relative;overflow:hidden;box-shadow:0 3px 10px -4px rgba(120,60,0,.3);user-select:none;-webkit-user-select:none;touch-action:none}
+.mi.soon{opacity:.6}
+.mi-ic{font-size:30px}.mi-t{font-weight:800;font-size:18px;flex:1}.mi-tag{font-size:12px;opacity:.7}
+.mi::after{content:"";position:absolute;left:0;bottom:0;width:100%;height:0;background:rgba(123,92,255,.25);transition:height 0s;pointer-events:none}
+.mi.holding::after{height:100%;transition:height 1.4s linear}
