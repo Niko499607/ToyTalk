@@ -1,0 +1,409 @@
+'use strict';
+/* puppet.js — «оживление» игрушки: вырезание фона + сетчатая деформация на WebGL.
+   Глаз при моргании сжимается вместе с мехом, нижняя челюсть опускается, тело дышит, наклоняется и подпрыгивает. */
+
+const sstep = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+
+/* ================= вырезание фона ================= */
+function imageToCanvas(src, maxSide) {
+  const W = src.naturalWidth || src.width, H = src.naturalHeight || src.height;
+  const s = Math.min(1, maxSide / Math.max(W, H));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(W * s)); c.height = Math.max(1, Math.round(H * s));
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Автовырезание: цвет фона берём по краям кадра, затем заливкой от краёв убираем всё, что на него похоже.
+function autoCutMask(imgData, tol) {
+  const w = imgData.width, h = imgData.height, d = imgData.data, n = w * h;
+  const ring = [];
+  const pushPx = (x, y) => { const i = (y * w + x) * 4; ring.push([d[i], d[i + 1], d[i + 2]]); };
+  const band = Math.max(2, Math.round(Math.min(w, h) * 0.012));
+  for (let x = 0; x < w; x += 2) for (let b = 0; b < band; b++) { pushPx(x, b); pushPx(x, h - 1 - b); }
+  for (let y = 0; y < h; y += 2) for (let b = 0; b < band; b++) { pushPx(b, y); pushPx(w - 1 - b, y); }
+  const med = k => { const a = ring.map(p => p[k]).sort((x, y) => x - y); return a[a.length >> 1]; };
+  const bg = [med(0), med(1), med(2)];
+  const dist = i => { const o = i * 4; const dr = d[o] - bg[0], dg = d[o + 1] - bg[1], db = d[o + 2] - bg[2]; return Math.sqrt(dr * dr + dg * dg + db * db); };
+  const isBg = new Uint8Array(n), stack = new Int32Array(n); let sp = 0;
+  const seed = i => { if (!isBg[i] && dist(i) < tol) { isBg[i] = 1; stack[sp++] = i; } };
+  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+  while (sp) {
+    const i = stack[--sp], x = i % w, y = (i / w) | 0;
+    if (x > 0) seed(i - 1); if (x < w - 1) seed(i + 1); if (y > 0) seed(i - w); if (y < h - 1) seed(i + w);
+  }
+  // оставляем только крупные связные куски переднего плана
+  const lab = new Int32Array(n); const areas = [0]; let nl = 0;
+  for (let s = 0; s < n; s++) {
+    if (isBg[s] || lab[s]) continue;
+    nl++; let a = 0; lab[s] = nl; stack[sp++] = s;
+    while (sp) {
+      const i = stack[--sp]; a++; const x = i % w, y = (i / w) | 0;
+      const tryN = j => { if (!isBg[j] && !lab[j]) { lab[j] = nl; stack[sp++] = j; } };
+      if (x > 0) tryN(i - 1); if (x < w - 1) tryN(i + 1); if (y > 0) tryN(i - w); if (y < h - 1) tryN(i + w);
+    }
+    areas[nl] = a;
+  }
+  const maxA = Math.max(0, ...areas);
+  let m = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (lab[i] && areas[lab[i]] >= maxA * 0.06) m[i] = 255;
+  // убираем кайму фона: сжатие на 1 пиксель, затем лёгкое размытие края
+  const er = new Uint8Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; if (!m[i]) continue;
+    const edge = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !m[i - 1] || !m[i + 1] || !m[i - w] || !m[i + w];
+    er[i] = edge ? 0 : 255;
+  }
+  const out = new Uint8Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0, c = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; s += er[yy * w + xx]; c++; }
+    out[y * w + x] = Math.round(s / c);
+  }
+  return out;
+}
+
+function maskToCanvas(orig, mask) {
+  const w = orig.width, h = orig.height;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  const id = orig.getContext('2d').getImageData(0, 0, w, h);
+  for (let i = 0; i < w * h; i++) id.data[i * 4 + 3] = mask[i];
+  ctx.putImageData(id, 0, 0);
+  return c;
+}
+
+function maskFromCanvas(cv) {
+  const w = cv.width, h = cv.height, id = cv.getContext('2d').getImageData(0, 0, w, h);
+  const m = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) m[i] = id.data[i * 4 + 3];
+  return m;
+}
+
+function paintMask(mask, w, h, cx, cy, r, restore) {
+  const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(w - 1, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(h - 1, Math.ceil(cy + r));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const dd = Math.hypot(x - cx, y - cy); if (dd > r) continue;
+    const k = sstep((dd - r * 0.6) / (r * 0.4));      // 0 в центре .. 1 на краю
+    const i = y * w + x;
+    if (restore) mask[i] = Math.max(mask[i], Math.round(255 * (1 - k)));
+    else mask[i] = Math.min(mask[i], Math.round(255 * k));
+  }
+}
+
+function alphaBBox(cv) {
+  const w = cv.width, h = cv.height, d = cv.getContext('2d').getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 40) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return { x0: 0, y0: 0, x1: 1, y1: 1 };
+  return { x0: x0 / w, y0: y0 / h, x1: (x1 + 1) / w, y1: (y1 + 1) / h };
+}
+
+/* ================= «живая» игрушка ================= */
+class Puppet {
+  /* host — div с position:relative; toy — данные игрушки; opts.edit — режим настройки (без сцены и без движения) */
+  constructor(host, toy, opts = {}) {
+    this.host = host; this.toy = toy; this.edit = !!opts.edit; this.animate = !this.edit;
+    this.alive = true; this.ready = false; this.raf = 0;
+    host.textContent = '';
+    const mk = () => { const c = document.createElement('canvas'); c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block'; host.append(c); return c; };
+    this.bg = mk(); this.cv = mk(); this.ov = this.edit ? mk() : null;
+    this.bgx = this.bg.getContext('2d'); this.ovx = this.ov ? this.ov.getContext('2d') : null;
+    this.initGL();
+    // состояние анимации
+    this.t = 0; this.last = performance.now();
+    this.blink = 0; this.blinkStart = -1; this.nextBlink = performance.now() + 1500;
+    this.hop = 0; this.hopV = 0; this.sq = 0; this.sqV = 0; this.lean = 0; this.leanV = 0;
+    this.J = 0; this.Jt = 0; this.nextSyl = 0; this.speaking = false; this.nod = 0;
+    this._rs = () => this.resize();
+    window.addEventListener('resize', this._rs);
+    this.loop = this.loop.bind(this);
+    const src = opts.src; if (src) this.setSource(src);
+    else { const img = new Image(); img.onload = () => { if (this.alive) this.setSource(img); }; img.src = toy.cut || toy.photo; }
+  }
+
+  /* ---------- WebGL ---------- */
+  initGL() {
+    const opt = { alpha: true, premultipliedAlpha: true, antialias: false };
+    const gl = this.cv.getContext('webgl', opt) || this.cv.getContext('experimental-webgl', opt);
+    this.gl = gl || null;
+    if (!gl) { this.c2 = this.cv.getContext('2d'); return; }
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 aPos;attribute vec2 aUV;uniform vec2 uRes;varying vec2 vUV;void main(){vec2 q=aPos/uRes*2.0-1.0;gl_Position=vec4(q.x,-q.y,0.0,1.0);vUV=aUV;}'));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision mediump float;uniform sampler2D uTex;varying vec2 vUV;void main(){gl_FragColor=texture2D(uTex,vUV);}'));
+    gl.linkProgram(p); gl.useProgram(p);
+    this.prog = p; this.locPos = gl.getAttribLocation(p, 'aPos'); this.locUV = gl.getAttribLocation(p, 'aUV'); this.locRes = gl.getUniformLocation(p, 'uRes');
+    this.posBuf = gl.createBuffer(); this.uvBuf = gl.createBuffer(); this.idxBuf = gl.createBuffer(); this.tex = gl.createTexture();
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.cv.addEventListener('webglcontextlost', e => e.preventDefault());
+  }
+
+  stop() {
+    this.alive = false; cancelAnimationFrame(this.raf); window.removeEventListener('resize', this._rs);
+    try { const ext = this.gl && this.gl.getExtension('WEBGL_lose_context'); ext && ext.loseContext(); } catch (e) { }
+  }
+
+  /* ---------- картинка ---------- */
+  setSource(src) {
+    this.src = src;
+    this.iw = src.naturalWidth || src.width; this.ih = src.naturalHeight || src.height; this.ar = this.iw / this.ih;
+    this.bb = (this.toy.cut || (src.getContext && this.edit)) ? this.safeBBox(src) : { x0: 0, y0: 0, x1: 1, y1: 1 };
+    const gl = this.gl;
+    if (gl) {
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    if (!this.ready) { this.ready = true; this.rebuild(); this.resize(); this.raf = requestAnimationFrame(this.loop); }
+    else this.updateBBox();
+  }
+  safeBBox(src) {
+    try {
+      let cv = src;
+      if (!cv.getContext) { cv = document.createElement('canvas'); cv.width = src.naturalWidth; cv.height = src.naturalHeight; cv.getContext('2d').drawImage(src, 0, 0); }
+      return alphaBBox(cv);
+    } catch (e) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
+  }
+  updateBBox() { if (this.toy.cut || this.src.getContext) this.bb = this.safeBBox(this.src); this.layout(); }
+
+  /* ---------- сетка ---------- */
+  rebuild() {
+    const t = this.toy, ar = this.ar || 1;
+    const X = new Set(), Y = new Set();
+    for (let i = 0; i <= 14; i++) { X.add(i / 14); Y.add(i / 14); }
+    const r = t.eyeR || 0.05;
+    for (const e of t.eyes || []) for (const k of [-2.6, -2, -1.4, -0.8, -0.4, 0, 0.4, 0.8, 1.4, 2, 2.6]) { X.add(e.x + k * r); Y.add(e.y + k * r * ar); }
+    const mw = t.mouthW || 0.08; this.mw = mw;
+    const m = t.mouth; let seam = null;
+    if (m) {
+      seam = m.y; this.jawDepth = Math.max(0.09, 2.4 * mw * ar); this.jawAmp = 0.75 * mw * ar;
+      for (const k of [-1.8, -1.35, -1, -0.7, -0.45, -0.22, 0, 0.22, 0.45, 0.7, 1, 1.35, 1.8]) X.add(m.x + k * mw);
+      for (const f of [0.02, 0.05, 0.1, 0.17, 0.27, 0.4, 0.6, 0.85, 1]) Y.add(m.y + f * this.jawDepth);
+      for (const f of [0.15, 0.35]) Y.add(m.y - f * this.jawDepth * 0.5);
+      Y.add(seam);
+    }
+    const norm = (S, keep) => {
+      const a = [...S].map(v => Math.min(1, Math.max(0, v))).sort((p, q) => p - q), o = [];
+      for (const v of a) {
+        if (keep != null && Math.abs(v - keep) < 0.004 && v !== keep) continue;
+        if (o.length && v - o[o.length - 1] < 0.004) { if (keep != null && v === keep) o[o.length - 1] = v; continue; }
+        o.push(v);
+      }
+      return o;
+    };
+    this.xs = norm(X); const ys = norm(Y, seam);
+    this.rows = [];
+    for (const v of ys) {
+      if (seam != null && v === seam) { this.rows.push({ v, seam: 1 }); this.rows.push({ v, seam: 2 }); } // 1 — верхняя губа, 2 — нижняя
+      else this.rows.push({ v, seam: 0 });
+    }
+    const nx = this.xs.length, R = this.rows.length; this.nx = nx;
+    const uv = new Float32Array(nx * R * 2);
+    for (let j = 0; j < R; j++) for (let i = 0; i < nx; i++) { const k = (j * nx + i) * 2; uv[k] = this.xs[i]; uv[k + 1] = this.rows[j].v; }
+    const idx = [];
+    for (let j = 0; j < R - 1; j++) {
+      if (this.rows[j].seam === 1 && this.rows[j + 1].seam === 2) continue;   // щель рта — дырка
+      for (let i = 0; i < nx - 1; i++) { const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1; idx.push(a, b, c, b, d, c); }
+    }
+    this.pos = new Float32Array(nx * R * 2); this.nIdx = idx.length;
+    const gl = this.gl;
+    if (gl) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf); gl.bufferData(gl.ARRAY_BUFFER, this.pos.byteLength, gl.DYNAMIC_DRAW);
+    }
+    this.seamRowUp = this.rows.findIndex(r => r.seam === 1);
+  }
+
+  /* ---------- размеры и расположение ---------- */
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.cw = this.host.clientWidth; this.ch = this.host.clientHeight; this.dpr = dpr;
+    for (const c of [this.bg, this.cv, this.ov]) if (c) { c.width = Math.max(1, Math.round(this.cw * dpr)); c.height = Math.max(1, Math.round(this.ch * dpr)); }
+    this.layout();
+  }
+  layout() {
+    const cw = this.cw, ch = this.ch; if (!cw || !this.iw) return;
+    const iw = this.iw, ih = this.ih, bb = this.bb;
+    if (this.edit) {
+      const pad = 6; this.s = Math.min((cw - 2 * pad) / iw, (ch - 2 * pad) / ih);
+      this.R = { x: (cw - iw * this.s) / 2, y: (ch - ih * this.s) / 2 }; this.floorY = null;
+    } else {
+      const bw = (bb.x1 - bb.x0), bh = (bb.y1 - bb.y0);
+      this.s = Math.min(cw * 0.86 / (iw * bw), ch * 0.6 / (ih * bh));
+      this.floorY = ch * 0.8;
+      this.R = { x: cw / 2 - (bb.x0 + bb.x1) / 2 * iw * this.s, y: this.floorY - bb.y1 * ih * this.s };
+    }
+    this.Wp = iw * this.s; this.Hp = ih * this.s;
+  }
+  toRel(clientX, clientY) {
+    const b = this.host.getBoundingClientRect();
+    return { x: Math.min(1, Math.max(0, (clientX - b.left - this.R.x) / this.Wp)), y: Math.min(1, Math.max(0, (clientY - b.top - this.R.y) / this.Hp)) };
+  }
+
+  /* ---------- управление ---------- */
+  talk(on) { this.speaking = on; if (!on) this.Jt = 0; else this.nextSyl = 0; }
+  poke() {                       // мгновенная реакция на касание
+    this.hopV = 0.8; this.sqV -= 1.1; this.leanV += (Math.random() < 0.5 ? -1 : 1) * 0.5;
+    this.blinkStart = performance.now(); this.nextBlink = this.blinkStart + 2500;
+  }
+  beat() { this.nextSyl = 0; }   // начало нового слова
+  blinkNow() { this.blinkStart = performance.now(); }
+
+  /* ---------- анимация ---------- */
+  step(dt, now) {
+    this.t += dt; const t = this.t;
+    if (!this.animate) { this.blink = 0; this.J = 0; this.hop = this.sq = this.lean = this.nod = 0; return; }
+    // моргание
+    if (this.blinkStart < 0 && now > this.nextBlink) this.blinkStart = now;
+    if (this.blinkStart >= 0) {
+      const p = (now - this.blinkStart) / 190;
+      if (p >= 1) { this.blinkStart = -1; this.blink = 0; this.nextBlink = now + (Math.random() < 0.2 ? 230 : 2200 + Math.random() * 3200); }
+      else this.blink = sstep(p < 0.38 ? p / 0.38 : (1 - p) / 0.62);
+    }
+    // речь: слоги
+    if (this.speaking) {
+      if (t >= this.nextSyl) {
+        if (Math.random() < 0.15) { this.Jt = 0; this.nextSyl = t + 0.1 + Math.random() * 0.12; }
+        else { this.Jt = 0.3 + Math.random() * 0.7; this.nextSyl = t + 0.12 + Math.random() * 0.13; this.sqV += 0.25 * this.Jt; }
+      }
+    } else this.Jt = 0;
+    this.J += (this.Jt - this.J) * (1 - Math.exp(-dt * (this.Jt > this.J ? 24 : 15)));
+    // пружины (шаги по 1/120 c для устойчивости)
+    let rest = dt;
+    while (rest > 0) {
+      const h = Math.min(rest, 1 / 120); rest -= h;
+      this.sqV += (-230 * this.sq - 15 * this.sqV) * h; this.sq += this.sqV * h;
+      const lt = (this.speaking ? 0.014 * Math.sin(t * 2.3) : 0.006 * Math.sin(t * 0.8));
+      this.leanV += (-70 * (this.lean - lt) - 7.5 * this.leanV) * h; this.lean += this.leanV * h;
+      if (this.hop > 0 || this.hopV > 0) {
+        this.hopV -= 7 * h; this.hop += this.hopV * h;
+        if (this.hop <= 0) { if (this.hopV < -0.25) this.sqV -= 0.9 + (-this.hopV) * 1.6; this.hop = 0; this.hopV = 0; }
+      }
+    }
+    this.nod = this.J * 0.012;
+  }
+
+  // позиции всех вершин; возвращает true, если рот открыт
+  compute() {
+    const t = this.toy, ar = this.ar, nx = this.nx, R = this.rows, pos = this.pos;
+    const eyes = t.eyes || [], r = t.eyeR || 0.05, rv = r * ar;
+    const bb = this.bb, bx = (bb.x0 + bb.x1) / 2, by = bb.y1, hb = Math.max(0.2, bb.y1 - bb.y0);
+    const breathe = 0.007 * Math.sin(this.t * 2.6);
+    const sqT = this.sq + breathe, sx = 1 - 0.6 * sqT, sy = 1 + sqT;
+    const mouth = t.mouth, mw = this.mw, jd = this.jawDepth, ja = this.jawAmp, J = this.J;
+    const doBlink = this.blink > 0.01 && eyes.length;
+    const kBlink = 1 - 0.92 * this.blink;
+    const W = this.Wp, H = this.Hp, ox = this.R.x, oy = this.R.y;
+    for (let j = 0; j < R.length; j++) {
+      const row = R[j], v0 = row.v;
+      for (let i = 0; i < nx; i++) {
+        const u0 = this.xs[i]; let u = u0, v = v0;
+        if (doBlink) {
+          for (const e of eyes) {
+            const dx = (u0 - e.x) / (r * 2.6), dy = (v0 - e.y) / (rv * 2.6), d = Math.sqrt(dx * dx + dy * dy);
+            if (d < 1) { const wB = d <= 0.45 ? 1 : sstep((1 - d) / 0.55); v += (e.y - v0) * (1 - kBlink) * wB; }
+          }
+        }
+        if (mouth && J > 0.003) {
+          const a = Math.abs(u0 - mouth.x) / (mw * 1.9);
+          if (a < 1) {
+            const bump = Math.cos(a * Math.PI / 2) ** 2;
+            if (row.seam === 2 || (row.seam === 0 && v0 > mouth.y)) {
+              let fy = row.seam === 2 ? 1 : Math.max(0, 1 - (v0 - mouth.y) / jd); fy = fy * fy * (3 - 2 * fy);
+              v += J * ja * bump * fy;
+            } else if (row.seam === 1 || (row.seam === 0 && v0 < mouth.y)) {
+              const fu = row.seam === 1 ? 1 : Math.max(0, 1 - (mouth.y - v0) / (jd * 0.35));
+              v -= J * ja * 0.05 * bump * fu * fu;
+            }
+          }
+        }
+        // общие движения тела (от основания)
+        const w = Math.min(1.4, Math.max(-0.2, (by - v) / hb));
+        u = bx + (u - bx) * sx; v = by + (v - by) * sy;
+        u += (this.lean * 1.0) * w * w * hb;
+        v += this.nod * w * w;
+        v -= this.hop;
+        const k = (j * nx + i) * 2; pos[k] = ox + u * W; pos[k + 1] = oy + v * H;
+      }
+    }
+  }
+
+  /* ---------- рисование ---------- */
+  drawScene() {
+    const c = this.bgx, dpr = this.dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.cw, this.ch);
+    if (this.edit) {   // шахматка: видно прозрачность вырезанного
+      const s = 14; for (let y = 0; y < this.ch; y += s) for (let x = 0; x < this.cw; x += s) { c.fillStyle = ((x / s + y / s) & 1) ? '#e9e9e9' : '#f8f8f8'; c.fillRect(x, y, s, s); }
+    } else {
+      const fy = this.floorY, g = c.createLinearGradient(0, fy - 40, 0, this.ch);
+      g.addColorStop(0, '#9be0a0'); g.addColorStop(1, '#6fc27a');
+      c.fillStyle = g; c.beginPath(); c.moveTo(0, fy + 6); c.quadraticCurveTo(this.cw / 2, fy - 26, this.cw, fy + 6); c.lineTo(this.cw, this.ch); c.lineTo(0, this.ch); c.closePath(); c.fill();
+      // тень под игрушкой
+      const bb = this.bb, wpx = (bb.x1 - bb.x0) * this.Wp, k = Math.max(0.4, 1 - this.hop * 2.4);
+      c.fillStyle = `rgba(30,60,30,${0.26 * k})`; c.beginPath();
+      c.ellipse(this.R.x + (bb.x0 + bb.x1) / 2 * this.Wp, this.floorY + 4, wpx * 0.42 * k, 9 * k, 0, 0, Math.PI * 2); c.fill();
+    }
+    // полость рта между верхней и нижней «губой»
+    if (this.toy.mouth && this.J > 0.003 && this.seamRowUp >= 0) {
+      const nx = this.nx, up = this.seamRowUp * nx, lo = up + nx, p = this.pos;
+      let a = -1, b = -1;
+      for (let i = 0; i < nx; i++) { if (p[(lo + i) * 2 + 1] - p[(up + i) * 2 + 1] > 0.25) { if (a < 0) a = i; b = i; } }
+      if (a >= 0) {
+        a = Math.max(0, a - 1); b = Math.min(nx - 1, b + 1);
+        
+        c.beginPath(); for (let i = a; i <= b; i++) c.lineTo(p[(up + i) * 2], p[(up + i) * 2 + 1] - 1);
+        for (let i = b; i >= a; i--) c.lineTo(p[(lo + i) * 2], p[(lo + i) * 2 + 1] + 1);
+        c.closePath(); c.fillStyle = '#3a1212'; c.strokeStyle = '#3a1212'; c.lineWidth = 2; c.fill(); c.stroke();
+        c.save(); c.clip();
+        const mi = Math.round((a + b) / 2), cx = p[(lo + mi) * 2], cy = p[(lo + mi) * 2 + 1], gap = p[(lo + mi) * 2 + 1] - p[(up + mi) * 2 + 1];
+        c.fillStyle = '#e0606a'; c.beginPath(); c.ellipse(cx, cy + gap * 0.1, (p[(lo + b) * 2] - p[(lo + a) * 2]) * 0.28, gap * 0.6, 0, 0, Math.PI * 2); c.fill();
+        c.restore();
+      }
+    }
+  }
+
+  drawToy() {
+    const gl = this.gl;
+    if (!gl) {   // запасной вариант без WebGL: простое смещение
+      const c = this.c2, d = this.dpr; c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, this.cw, this.ch);
+      c.save(); c.translate(this.R.x + this.Wp / 2, this.R.y + this.Hp * this.bb.y1 - this.hop * this.Hp);
+      c.rotate(this.lean * 0.6); c.scale(1 - 0.6 * this.sq, 1 + this.sq);
+      c.drawImage(this.src, -this.Wp / 2, -this.Hp * this.bb.y1, this.Wp, this.Hp); c.restore(); return;
+    }
+    gl.viewport(0, 0, this.cv.width, this.cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.prog); gl.uniform2f(this.locRes, this.cw, this.ch);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.pos);
+    gl.enableVertexAttribArray(this.locPos); gl.vertexAttribPointer(this.locPos, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf); gl.enableVertexAttribArray(this.locUV); gl.vertexAttribPointer(this.locUV, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf); gl.drawElements(gl.TRIANGLES, this.nIdx, gl.UNSIGNED_SHORT, 0);
+  }
+
+  drawMarkers() {
+    const c = this.ovx, d = this.dpr; c.setTransform(d, 0, 0, d, 0, 0); c.clearRect(0, 0, this.cw, this.ch);
+    if (this.animate) return;
+    const t = this.toy, r = (t.eyeR || 0.05) * this.Wp; c.lineWidth = 2.5; c.font = 'bold 13px sans-serif';
+    (t.eyes || []).forEach((e, i) => {
+      const x = this.R.x + e.x * this.Wp, y = this.R.y + e.y * this.Hp;
+      c.strokeStyle = '#7b5cff'; c.beginPath(); c.ellipse(x, y, r * 1.3, r * 1.3, 0, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = '#7b5cff'; c.fillText(String(i + 1), x - 4, y - r * 1.5);
+    });
+    if (t.mouth) {
+      const x = this.R.x + t.mouth.x * this.Wp, y = this.R.y + t.mouth.y * this.Hp, w = (t.mouthW || 0.08) * this.Wp;
+      c.strokeStyle = '#e5484d'; c.beginPath(); c.moveTo(x - w, y); c.lineTo(x + w, y); c.stroke();
+      c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fillStyle = '#e5484d'; c.fill();
+    }
+  }
+
+  loop(now) {
+    if (!this.alive) return;
+    const dt = Math.min(0.034, Math.max(0.001, (now - this.last) / 1000)); this.last = now;
+    if (this.cw) {
+      this.step(dt, now); this.compute(); this.drawScene(); this.drawToy(); if (this.ovx) this.drawMarkers();
+    } else this.resize();
+    this.raf = requestAnimationFrame(this.loop);
+  }
+}

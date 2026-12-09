@@ -4,7 +4,7 @@
 const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-US', name: 'English' }, sr: { code: 'sr-RS', name: 'Srpski' } };
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 
-const VERSION = '1.1';
+const VERSION = '2.0';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
@@ -72,7 +72,7 @@ function defaultState() {
 }
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.set('state', state), 150); }
 function newToy() {
-  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, pitch: 1.6, rate: 1.0, phrases: [{ t: 'Привет!', lang: 'ru' }] };
+  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, mouthW: 0.08, cut: null, pitch: 1.6, rate: 1.0, phrases: [{ t: 'Привет!', lang: 'ru' }] };
 }
 
 /* удержание кнопки (защита от случайных нажатий ребёнка) */
@@ -106,145 +106,39 @@ function pickVoice(lang) {
   return null;
 }
 
-let talkSafety = null;
+let talkSafety = null, speechWarm = false, speakId = 0;
+// «прогрев» синтезатора при первом касании — первая фраза иначе стартует с заметной задержкой
+function warmSpeech() { if (speechWarm || !window.speechSynthesis) return; speechWarm = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { } }
+document.addEventListener('pointerdown', warmSpeech, { once: true, capture: true });
+
 function speak(phrase, toy, pp, onDone) {
   const text = phrase.t;
   const lang = LANGS[phrase.lang] ? phrase.lang : 'ru';
-  const est = clamp(text.length * 90, 700, 9000);
-  let finished = false;
-  const done = () => { if (finished) return; finished = true; clearTimeout(talkSafety); pp && pp.talk(false); onDone && onDone(); };
-  pp && pp.talk(true);
+  const est = clamp(text.length * 85, 700, 9000);
+  const id = ++speakId;
+  let finished = false, started = false, startFallback = null;
+  const mine = () => id === speakId;
+  const begin = () => { if (started || finished || !mine()) return; started = true; pp && pp.talk(true); };   // рот начинает двигаться, когда звук реально пошёл
+  const done = () => {
+    if (finished) return; finished = true;
+    if (mine()) { clearTimeout(talkSafety); pp && pp.talk(false); }
+    clearTimeout(startFallback); onDone && onDone();
+  };
   clearTimeout(talkSafety);
-  talkSafety = setTimeout(done, est + 2500);          // страховка, если озвучка не сообщит о конце
-  if (!window.speechSynthesis) { setTimeout(done, est); return; }
+  talkSafety = setTimeout(done, est + 4000);          // страховка, если озвучка не сообщит о конце
+  startFallback = setTimeout(begin, 1500);            // если озвучка не сообщит о начале
+  if (!window.speechSynthesis) { clearTimeout(startFallback); begin(); setTimeout(done, est); return; }
   try {
-    speechSynthesis.cancel();
+    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LANGS[lang].code;
     const v = pickVoice(lang); if (v) u.voice = v;
     u.pitch = clamp(toy ? toy.pitch : 1.5, 0.1, 2);
     u.rate = clamp(toy ? toy.rate : 1, 0.5, 1.5);
+    u.onstart = begin; u.onboundary = () => { if (started && mine() && pp) pp.beat(); };
     u.onend = done; u.onerror = done;
     speechSynthesis.speak(u);
-  } catch (e) { setTimeout(done, est); }
-}
-
-/* ---------------- «оживший» рисунок на canvas ---------------- */
-class Puppet {
-  constructor(canvas, toy, opts = {}) {
-    this.cv = canvas; this.toy = toy; this.edit = !!opts.edit;
-    this.ctx = canvas.getContext('2d');
-    this.speaking = false; this.mouth = 0; this.pop = 0; this.blink = 0;
-    this.nextBlink = performance.now() + 1200; this.blinkStart = -1;
-    this.lids = []; this.raf = 0; this.alive = true;
-    this.img = new Image();
-    this.img.onload = () => { this.sample(); this.resize(); this.loop(performance.now()); };
-    this.img.src = toy.photo;
-    this._rs = () => this.resize();
-    window.addEventListener('resize', this._rs);
-  }
-  stop() { this.alive = false; cancelAnimationFrame(this.raf); window.removeEventListener('resize', this._rs); }
-  talk(on) { this.speaking = on; }
-  poke() { this.pop = 1; }
-  // цвет «века» берём вокруг глаза, чтобы веко сливалось с мехом
-  sample() {
-    this.lids = [];
-    const W = this.img.naturalWidth, H = this.img.naturalHeight;
-    const off = document.createElement('canvas'); off.width = W; off.height = H;
-    const c = off.getContext('2d', { willReadFrequently: true }); c.drawImage(this.img, 0, 0);
-    for (const e of this.toy.eyes) {
-      let r = 0, g = 0, b = 0, n = 0;
-      const rad = this.toy.eyeR * W * 1.35;
-      for (let k = 0; k < 24; k++) {
-        const a = k / 24 * Math.PI * 2;
-        const x = Math.round(e.x * W + Math.cos(a) * rad), y = Math.round(e.y * H + Math.sin(a) * rad);
-        if (x < 0 || y < 0 || x >= W || y >= H) continue;
-        const d = c.getImageData(x, y, 1, 1).data; r += d[0]; g += d[1]; b += d[2]; n++;
-      }
-      this.lids.push(n ? `rgb(${Math.round(r / n)},${Math.round(g / n)},${Math.round(b / n)})` : '#c9a27a');
-    }
-  }
-  resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = this.cv.clientWidth, h2 = this.cv.clientHeight;
-    this.cv.width = Math.max(1, Math.round(w * dpr)); this.cv.height = Math.max(1, Math.round(h2 * dpr));
-    this.dpr = dpr; this.cw = w; this.ch = h2;
-  }
-  rect() {
-    const iw = this.img.naturalWidth, ih = this.img.naturalHeight;
-    const pad = this.edit ? 0 : 24;
-    const s = Math.min((this.cw - pad * 2) / iw, (this.ch - pad * 2) / ih);
-    const w = iw * s, h2 = ih * s;
-    return { x: (this.cw - w) / 2, y: (this.ch - h2) / 2 + (this.edit ? 0 : 20), w, h: h2 };
-  }
-  loop(t) {
-    if (!this.alive) return;
-    this.draw(t / 1000);
-    this.raf = requestAnimationFrame(tt => this.loop(tt));
-  }
-  draw(t) {
-    const ctx = this.ctx; if (!this.cw) return;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, this.cw, this.ch);
-    // моргание
-    const now = performance.now();
-    if (this.blinkStart < 0 && now > this.nextBlink) { this.blinkStart = now; }
-    if (this.blinkStart >= 0) {
-      const p = (now - this.blinkStart) / 200;
-      if (p >= 1) { this.blinkStart = -1; this.blink = 0; this.nextBlink = now + 2200 + Math.random() * 3000; if (Math.random() < 0.2) this.nextBlink = now + 250; }
-      else this.blink = Math.sin(p * Math.PI);
-    }
-    // рот и тело
-    const target = this.speaking ? (0.45 + 0.55 * Math.abs(Math.sin(t * 13))) * (0.65 + 0.35 * Math.sin(t * 4.1)) : 0;
-    this.mouth += (target - this.mouth) * 0.35;
-    this.pop = Math.max(0, this.pop - 0.04);
-    const R = this.rect();
-    const sp = this.speaking ? 1 : 0;
-    const sy = 1 + 0.006 * Math.sin(t * 2) + sp * 0.025 * Math.sin(t * 10) + this.pop * 0.08 * Math.sin(this.pop * 9);
-    const rot = sp * 0.018 * Math.sin(t * 6.3) + this.pop * 0.03 * Math.sin(this.pop * 12);
-    ctx.save();
-    ctx.translate(R.x + R.w / 2, R.y + R.h); ctx.rotate(rot); ctx.scale(1 / Math.sqrt(sy), sy); ctx.translate(-(R.x + R.w / 2), -(R.y + R.h));
-    ctx.save();
-    ctx.beginPath(); if (!this.edit && ctx.roundRect) ctx.roundRect(R.x, R.y, R.w, R.h, 28); else ctx.rect(R.x, R.y, R.w, R.h); ctx.clip();
-    ctx.drawImage(this.img, R.x, R.y, R.w, R.h);
-    // веки
-    this.toy.eyes.forEach((e, i) => {
-      const cx = R.x + e.x * R.w, cy = R.y + e.y * R.h, r = this.toy.eyeR * R.w;
-      const k = this.edit ? 0 : this.blink;
-      if (k > 0.02) {
-        ctx.fillStyle = this.lids[i] || '#c9a27a';
-        ctx.beginPath(); ctx.ellipse(cx, cy, r * 1.25, r * 1.25 * k, 0, 0, Math.PI * 2); ctx.fill();
-        if (k > 0.55) { ctx.strokeStyle = 'rgba(40,20,10,.55)'; ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.beginPath(); ctx.arc(cx, cy - r * 0.35, r * 0.9, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke(); }
-      }
-    });
-    // рот
-    const m = this.toy.mouth;
-    if (m && this.mouth > 0.03) {
-      const mx = R.x + m.x * R.w, my = R.y + m.y * R.h, mw = R.w * 0.06;
-      ctx.fillStyle = '#4a1d1d'; ctx.beginPath(); ctx.ellipse(mx, my, mw, mw * 0.8 * this.mouth, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#e0606a'; ctx.beginPath(); ctx.ellipse(mx, my + mw * 0.35 * this.mouth, mw * 0.55, mw * 0.3 * this.mouth, 0, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.restore();
-    ctx.restore();
-    // метки при настройке
-    if (this.edit) {
-      ctx.lineWidth = 2.5;
-      this.toy.eyes.forEach((e, i) => {
-        const cx = R.x + e.x * R.w, cy = R.y + e.y * R.h, r = this.toy.eyeR * R.w;
-        ctx.strokeStyle = '#7b5cff'; ctx.beginPath(); ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2); ctx.stroke();
-        ctx.fillStyle = '#7b5cff'; ctx.font = 'bold 13px sans-serif'; ctx.fillText(String(i + 1), cx - 4, cy - r * 1.4);
-      });
-      if (this.toy.mouth) {
-        const mx = R.x + this.toy.mouth.x * R.w, my = R.y + this.toy.mouth.y * R.h, mw = R.w * 0.06;
-        ctx.strokeStyle = '#e5484d'; ctx.beginPath(); ctx.ellipse(mx, my, mw, mw * 0.8, 0, 0, Math.PI * 2); ctx.stroke();
-      }
-    }
-  }
-  // координаты касания -> доли изображения
-  toRel(clientX, clientY) {
-    const b = this.cv.getBoundingClientRect(); const R = this.rect();
-    return { x: clamp((clientX - b.left - R.x) / R.w, 0, 1), y: clamp((clientY - b.top - R.y) / R.h, 0, 1) };
-  }
+  } catch (e) { begin(); setTimeout(done, est); }
 }
 
 /* ---------------- фото ---------------- */
@@ -274,7 +168,7 @@ function showHome() {
   if (!state.toys.length) {
     grid.append(h('div', { class: 'empty', style: 'grid-column:1/-1' }, h('div', { class: 'big' }, '🧸'), h('div', {}, 'Здесь пока нет игрушек.'), h('div', { class: 'hint' }, 'Родителям: удерживайте ⚙️ в правом верхнем углу.')));
   }
-  state.toys.forEach(t => grid.append(h('button', { class: 'tile', onclick: () => showPlay(t.id) }, h('img', { src: t.photo, alt: '' }), h('span', {}, t.name || ' '))));
+  state.toys.forEach(t => grid.append(h('button', { class: 'tile', onclick: () => showPlay(t.id) }, h('img', { src: t.cut || t.photo, alt: '' }), h('span', {}, t.name || ' '))));
   const gear = h('button', { class: 'gear', 'aria-label': 'Для родителей' }, '⚙️');
   bindHold(gear, () => showParent('toys'));
   const menuBtn = h('button', { class: 'gear', 'aria-label': 'Меню', onclick: openMenu }, '☰');
@@ -302,23 +196,24 @@ function openMenu() {
 /* ЭКРАН ИГРЫ */
 function showPlay(id) {
   const toy = state.toys.find(t => t.id === id); if (!toy) return showHome();
-  const cv = h('canvas');
+  const stage = h('div', { class: 'stage' });
   const bubble = h('div', { class: 'bubble' });
   const back = h('button', { class: 'back', onclick: showHome, 'aria-label': 'Назад' }, '⬅');
-  mount(h('div', { class: 'view play' }, cv, bubble, back));
-  puppet = new Puppet(cv, toy);
+  mount(h('div', { class: 'view play' }, stage, bubble, back));
+  puppet = new Puppet(stage, toy);
   const pp = puppet;
   let last = -1, busy = false, bt = null;
   const say = () => {
     const pool = [...toy.phrases, ...state.shared.filter(p => !toy.noShared)].filter(p => p.t && p.t.trim());
-    if (!pool.length) { pp.poke(); return; }
+    if (!pool.length) return;
     let i; do { i = Math.floor(Math.random() * pool.length); } while (pool.length > 1 && i === last);
     last = i; busy = true;
     bubble.textContent = pool[i].t; bubble.classList.add('show');
     speak(pool[i], toy, pp, () => { busy = false; clearTimeout(bt); bt = setTimeout(() => bubble.classList.remove('show'), 1200); });
   };
-  cv.addEventListener('pointerdown', () => { pp.poke(); if (!busy) say(); });
-  setTimeout(() => { if (puppet === pp && !busy) say(); }, 400);   // приветствие при входе
+  // реакция мгновенная (прыжок и моргание), пока синтезатор речи раскачивается
+  stage.addEventListener('pointerdown', () => { pp.poke(); if (!busy) say(); });
+  setTimeout(() => { if (puppet === pp && !busy) { pp.poke(); say(); } }, 350);
 }
 
 /* РОДИТЕЛЬСКИЙ РАЗДЕЛ */
@@ -339,7 +234,7 @@ function renderToys(body) {
   body.append(h('button', { class: 'btn', style: 'width:100%;margin-bottom:12px', onclick: () => showEditToy(newToy(), true) }, '＋ Добавить игрушку'));
   if (!state.toys.length) body.append(h('div', { class: 'hint' }, 'Игрушек пока нет. Нажмите «Добавить игрушку» и сфотографируйте любимца.'));
   state.toys.forEach(t => body.append(h('div', { class: 'card row' },
-    h('img', { class: 'thumb', src: t.photo, alt: '' }),
+    h('img', { class: 'thumb', src: t.cut || t.photo, alt: '' }),
     h('div', { style: 'flex:1;min-width:0' }, h('b', {}, t.name || 'Без имени'), h('div', { class: 'hint' }, `${t.phrases.length} фраз · ${t.eyes.length ? 'глаза ✓' : 'глаза не заданы'}`)),
     h('button', { class: 'btn alt sm', onclick: () => showEditToy(JSON.parse(JSON.stringify(t)), false) }, 'Изменить'),
     h('button', { class: 'btn bad sm', onclick: () => { if (confirm(`Удалить «${t.name || 'игрушку'}»?`)) { state.toys = state.toys.filter(x => x.id !== t.id); save(); showParent('toys'); } } }, '✕'))));
@@ -370,57 +265,110 @@ function renderShared(body) {
 
 /* РЕДАКТОР ИГРУШКИ */
 function showEditToy(toy, isNew) {
-  const cvWrap = h('div'); const step = { v: 0 };           // 0 левый глаз, 1 правый, 2 рот
+  const st = { step: 0, mode: 'eyes', orig: null, mask: null, tol: 38, brush: 26, drawing: false, pending: false, token: 0 };
   const status = h('div', { class: 'hint' });
-  let cv = null;
-  const stepNames = ['Коснитесь ЛЕВОГО глаза', 'Коснитесь ПРАВОГО глаза', 'Коснитесь РТА (или нажмите «Без рта»)'];
-  const upStatus = () => { status.textContent = !toy.photo ? 'Сначала добавьте фото' : (step.v < 3 ? stepNames[step.v] : 'Готово. Нажмите «Проверить», чтобы увидеть моргание и речь.'); };
+  const stage = h('div', { class: 'stage eyecv' });
+  let preview = null;
+  const stepNames = ['Коснитесь ЛЕВОГО глаза', 'Коснитесь ПРАВОГО глаза', 'Коснитесь РТА — центра линии рта (или «Без рта»)'];
+  const upStatus = () => {
+    if (!toy.photo) { status.textContent = 'Сначала добавьте фото'; return; }
+    if (st.mode === 'erase') status.textContent = 'Проведите пальцем по тому, что нужно убрать (фон)';
+    else if (st.mode === 'restore') status.textContent = 'Проведите пальцем по тому, что нужно вернуть (часть игрушки)';
+    else status.textContent = st.step < 3 ? stepNames[st.step] : 'Готово. Нажмите «Проверить» — игрушка моргнёт и заговорит.';
+  };
+  const curSource = () => st.mask ? maskToCanvas(st.orig, st.mask) : st.orig;
+  const refresh = () => { if (puppet && st.orig) puppet.setSource(curSource()); };
+  const refreshSoon = () => { if (st.pending) return; st.pending = true; requestAnimationFrame(() => { st.pending = false; refresh(); }); };
+  const rig = () => { if (puppet) puppet.rebuild(); };
 
-  function drawCanvas() {
+  // открыть сцену с текущим фото
+  async function openScene() {
     if (puppet) { puppet.stop(); puppet = null; }
-    cvWrap.textContent = '';
-    if (!toy.photo) { cvWrap.append(h('div', { class: 'hint' }, 'Фото пока нет.')); upStatus(); return; }
-    cv = h('canvas', { class: 'eyecv' }); cvWrap.append(cv);
-    puppet = new Puppet(cv, toy, { edit: true });
-    cv.addEventListener('pointerdown', e => {
-      const p = puppet.toRel(e.clientX, e.clientY);
-      if (step.v === 0) { toy.eyes = [p]; step.v = 1; }
-      else if (step.v === 1) { toy.eyes[1] = p; step.v = 2; puppet.sample(); }
-      else if (step.v === 2) { toy.mouth = p; step.v = 3; }
-      else { // повторная правка: ближайшая точка
-        const pts = [...toy.eyes.map((q, i) => ({ k: 'e' + i, q })), ...(toy.mouth ? [{ k: 'm', q: toy.mouth }] : [])];
-        pts.sort((a, b) => Math.hypot(a.q.x - p.x, a.q.y - p.y) - Math.hypot(b.q.x - p.x, b.q.y - p.y));
-        const n = pts[0]; if (n.k === 'm') toy.mouth = p; else toy.eyes[+n.k.slice(1)] = p;
-      }
-      puppet.sample(); upStatus();
-    });
+    stage.textContent = '';
+    if (!toy.photo) { stage.append(h('div', { class: 'hint', style: 'padding:20px;text-align:center' }, 'Фото пока нет.')); upStatus(); return; }
+    const token = ++st.token;
+    const img = await loadImg(toy.photo); if (token !== st.token) return;
+    st.orig = imageToCanvas(img, 700);
+    if (toy.cut) { const ci = await loadImg(toy.cut); if (token !== st.token) return; const c = document.createElement('canvas'); c.width = st.orig.width; c.height = st.orig.height; c.getContext('2d').drawImage(ci, 0, 0, c.width, c.height); st.mask = maskFromCanvas(c); }
+    else st.mask = null;
+    puppet = new Puppet(stage, toy, { edit: true, src: curSource() });
+    stage.style.touchAction = st.mode === 'eyes' ? 'manipulation' : 'none';
     upStatus();
   }
+  const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+
+  const runAuto = () => {
+    if (!st.orig) return toast('Сначала добавьте фото');
+    const w = st.orig.width, h2 = st.orig.height;
+    const m = autoCutMask(st.orig.getContext('2d').getImageData(0, 0, w, h2), st.tol);
+    let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 127) on++;
+    const frac = on / m.length;
+    st.mask = m; refresh();
+    if (frac < 0.06 || frac > 0.97) toast('Вырезалось плохо — подвигайте «Чувствительность» или используйте кисть');
+  };
+
+  // касания по сцене: глаза/рот или кисть
+  const pointerXY = e => puppet.toRel(e.clientX, e.clientY);
+  const paintAt = e => {
+    const p = pointerXY(e), w = st.orig.width, h2 = st.orig.height;
+    if (!st.mask) st.mask = new Uint8Array(w * h2).fill(255);
+    paintMask(st.mask, w, h2, p.x * w, p.y * h2, st.brush * (w / 700) * 0.5 + 3, st.mode === 'restore');
+    refreshSoon();
+  };
+  stage.addEventListener('pointerdown', e => {
+    if (!puppet || !puppet.ready) return;
+    if (st.mode === 'erase' || st.mode === 'restore') { st.drawing = true; stage.setPointerCapture(e.pointerId); paintAt(e); return; }
+    const p = pointerXY(e);
+    if (st.step === 0) { toy.eyes = [p]; st.step = 1; }
+    else if (st.step === 1) { toy.eyes[1] = p; st.step = 2; }
+    else if (st.step === 2) { toy.mouth = p; st.step = 3; }
+    else {
+      const pts = [...toy.eyes.map((q, i) => ({ k: 'e' + i, q })), ...(toy.mouth ? [{ k: 'm', q: toy.mouth }] : [])];
+      if (pts.length) { pts.sort((a, b) => Math.hypot(a.q.x - p.x, a.q.y - p.y) - Math.hypot(b.q.x - p.x, b.q.y - p.y)); const n = pts[0]; if (n.k === 'm') toy.mouth = p; else toy.eyes[+n.k.slice(1)] = p; }
+    }
+    rig(); upStatus();
+  });
+  stage.addEventListener('pointermove', e => { if (st.drawing) paintAt(e); });
+  ['pointerup', 'pointercancel'].forEach(ev => stage.addEventListener(ev, () => { st.drawing = false; }));
 
   const nameIn = h('input', { type: 'text', value: toy.name, placeholder: 'Например: Мишка Топтыжка', oninput: e => { toy.name = e.target.value; } });
   const onFile = async e => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
-    try { toy.photo = await fileToPhoto(f); toy.eyes = []; toy.mouth = null; step.v = 0; drawCanvas(); } catch (err) { toast('Не удалось открыть фото'); }
+    try {
+      toy.photo = await fileToPhoto(f); toy.cut = null; toy.eyes = []; toy.mouth = null; st.step = 0; st.mode = 'eyes'; setMode('eyes');
+      await openScene(); runAuto();
+    } catch (err) { toast('Не удалось открыть фото'); }
   };
   const fCam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', style: 'display:none', onchange: onFile });
   const fGal = h('input', { type: 'file', accept: 'image/*', style: 'display:none', onchange: onFile });
 
-  const sizeIn = h('input', { type: 'range', min: 0.02, max: 0.12, step: 0.005, value: toy.eyeR, oninput: e => { toy.eyeR = +e.target.value; puppet && puppet.sample(); } });
+  const modeBtns = {};
+  function setMode(m) {
+    st.mode = m; stage.style.touchAction = m === 'eyes' ? 'manipulation' : 'none';
+    Object.entries(modeBtns).forEach(([k, b]) => { b.className = 'btn sm' + (k === m ? '' : ' alt'); });
+    upStatus();
+  }
+  const mkMode = (k, label) => (modeBtns[k] = h('button', { class: 'btn sm' + (k === st.mode ? '' : ' alt'), onclick: () => setMode(k) }, label));
+
+  const tolIn = h('input', { type: 'range', min: 10, max: 100, step: 2, value: st.tol, onchange: e => { st.tol = +e.target.value; runAuto(); } });
+  const brushIn = h('input', { type: 'range', min: 10, max: 80, step: 2, value: st.brush, oninput: e => { st.brush = +e.target.value; } });
+  const sizeIn = h('input', { type: 'range', min: 0.02, max: 0.12, step: 0.005, value: toy.eyeR, oninput: e => { toy.eyeR = +e.target.value; rig(); } });
+  const mouthIn = h('input', { type: 'range', min: 0.03, max: 0.2, step: 0.005, value: toy.mouthW, oninput: e => { toy.mouthW = +e.target.value; rig(); } });
   const pitchIn = h('input', { type: 'range', min: 0.5, max: 2, step: 0.05, value: toy.pitch, oninput: e => { toy.pitch = +e.target.value; } });
   const rateIn = h('input', { type: 'range', min: 0.6, max: 1.4, step: 0.05, value: toy.rate, oninput: e => { toy.rate = +e.target.value; } });
   const ed = phraseEditor(toy.phrases, toy);
 
   const test = () => {
-    if (!puppet) return;
-    puppet.edit = false; puppet.sample();
+    if (!puppet || !puppet.ready) return;
     const pool = toy.phrases.filter(p => p.t.trim()); const ph = pool[0] || { t: 'Привет!', lang: 'ru' };
-    speak(ph, toy, puppet, () => { if (puppet) puppet.edit = true; });
-    puppet.blinkStart = performance.now();
+    const pp = puppet; pp.animate = true; pp.poke();
+    speak(ph, toy, pp, () => setTimeout(() => { if (puppet === pp) { pp.animate = false; } }, 600));
   };
 
   const saveBtn = h('button', { class: 'btn', onclick: () => {
     if (!toy.photo) return toast('Добавьте фото');
     toy.name = toy.name.trim() || 'Игрушка'; toy.phrases = toy.phrases.filter(p => p.t.trim());
+    toy.cut = st.mask && st.orig ? maskToCanvas(st.orig, st.mask).toDataURL('image/png') : null;
     const i = state.toys.findIndex(t => t.id === toy.id);
     if (i >= 0) state.toys[i] = toy; else state.toys.push(toy);
     save(); showParent('toys');
@@ -433,21 +381,32 @@ function showEditToy(toy, isNew) {
         h('label', { class: 'f', style: 'margin-top:0' }, 'Имя'), nameIn,
         h('label', { class: 'f' }, 'Фото'),
         h('div', { class: 'row wrap' }, h('button', { class: 'btn sm', onclick: () => fCam.click() }, '📷 Сфотографировать'), h('button', { class: 'btn alt sm', onclick: () => fGal.click() }, '🖼 Из галереи'), fCam, fGal),
-        h('div', { class: 'hint' }, 'Лучше фотографировать игрушку крупно, лицом к камере, на однотонном фоне.')),
+        h('div', { class: 'hint' }, 'Лучше всего: игрушка крупно, лицом к камере, на однотонном фоне (простыня, стена).')),
+      h('div', { class: 'card sticky' },
+        status, stage,
+        h('div', { class: 'row wrap', style: 'margin-top:8px' }, mkMode('eyes', '👆 Глаза и рот'), mkMode('erase', '🧽 Стереть'), mkMode('restore', '✏ Вернуть'), h('button', { class: 'btn ok sm', onclick: test }, '▶ Проверить'))),
       h('div', { class: 'card' },
-        h('b', {}, 'Глаза и рот'), status, cvWrap,
+        h('b', {}, 'Вырезание фона'),
+        h('div', { class: 'hint' }, 'Игрушка отделяется от фона, и двигается уже сама игрушка, а не вся фотография.'),
         h('div', { class: 'row wrap' },
-          h('button', { class: 'btn alt sm', onclick: () => { toy.eyes = []; toy.mouth = null; step.v = 0; puppet && puppet.sample(); upStatus(); } }, 'Заново'),
-          h('button', { class: 'btn alt sm', onclick: () => { toy.mouth = null; if (step.v === 2) step.v = 3; upStatus(); } }, 'Без рта'),
-          h('button', { class: 'btn ok sm', onclick: test }, '▶ Проверить')),
-        h('label', { class: 'f' }, 'Размер глаз'), sizeIn),
+          h('button', { class: 'btn sm', onclick: runAuto }, '✂ Вырезать автоматически'),
+          h('button', { class: 'btn alt sm', onclick: () => { st.mask = null; refresh(); toast('Фон возвращён'); } }, 'Без вырезания')),
+        h('label', { class: 'f' }, 'Чувствительность (выше — убирает больше фона)'), tolIn,
+        h('label', { class: 'f' }, 'Размер кисти'), brushIn),
+      h('div', { class: 'card' },
+        h('b', {}, 'Глаза и рот'),
+        h('div', { class: 'row wrap', style: 'margin-top:6px' },
+          h('button', { class: 'btn alt sm', onclick: () => { toy.eyes = []; toy.mouth = null; st.step = 0; setMode('eyes'); rig(); } }, 'Заново'),
+          h('button', { class: 'btn alt sm', onclick: () => { toy.mouth = null; if (st.step === 2) st.step = 3; rig(); upStatus(); } }, 'Без рта')),
+        h('label', { class: 'f' }, 'Размер глаз'), sizeIn,
+        h('label', { class: 'f' }, 'Ширина рта (красная линия)'), mouthIn),
       h('div', { class: 'card' },
         h('b', {}, 'Голос игрушки'),
         h('label', { class: 'f' }, 'Высота голоса (выше — тоньше и детскее)'), pitchIn,
         h('label', { class: 'f' }, 'Скорость речи'), rateIn),
       h('div', { class: 'card' }, h('b', {}, 'Свои фразы игрушки'), h('div', { class: 'hint' }, 'Язык фразы выбирается справа: RU, EN или SR.'), ed),
       saveBtn));
-  mount(view); drawCanvas();
+  mount(view); openScene(); upStatus();
 }
 
 /* ГОЛОС */
@@ -488,7 +447,7 @@ function renderBackup(body) {
           const d = JSON.parse(await f.text());
           if (!d || !Array.isArray(d.toys) || !Array.isArray(d.shared)) throw new Error('bad');
           if (!confirm(`Заменить данные? В копии игрушек: ${d.toys.length}`)) return;
-          d.toys.forEach(t => { t.id = t.id || uid(); t.eyes = t.eyes || []; t.phrases = t.phrases || []; t.eyeR = t.eyeR || 0.05; t.pitch = t.pitch || 1.5; t.rate = t.rate || 1; });
+          d.toys.forEach(t => { t.id = t.id || uid(); t.eyes = t.eyes || []; t.phrases = t.phrases || []; t.eyeR = t.eyeR || 0.05; t.mouthW = t.mouthW || 0.08; t.pitch = t.pitch || 1.5; t.rate = t.rate || 1; });
           state = d; save(); toast('Восстановлено'); showParent('toys');
         } catch (err) { toast('Это не файл копии'); }
       } })),

@@ -12,13 +12,14 @@ button{font:inherit;color:inherit;cursor:pointer}
 .grid{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:18px;padding:18px 20px 30px;align-content:start}
 .tile{border:0;background:var(--card);border-radius:var(--r);padding:10px;box-shadow:0 8px 20px -8px rgba(120,60,0,.35);display:flex;flex-direction:column;align-items:center;gap:8px;transition:transform .15s}
 .tile:active{transform:scale(.94) rotate(-1.5deg)}
-.tile img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:20px;background:#fff}
+.tile img{width:100%;aspect-ratio:1;object-fit:contain;border-radius:20px;background:linear-gradient(180deg,#e6f6ff,#fff3d9)}
 .tile span{font-weight:800;font-size:18px}
 .empty{margin:auto;text-align:center;padding:30px;font-size:20px;opacity:.8}
 .empty .big{font-size:80px}
 /* PLAY */
 .play{background:linear-gradient(180deg,#bfe8ff,#fff4d6 70%)}
-.play canvas{flex:1;width:100%;min-height:0;display:block;touch-action:manipulation}
+.stage{position:relative;overflow:hidden}
+.play .stage{flex:1;min-height:0;width:100%;touch-action:manipulation}
 .back{position:absolute;top:calc(env(safe-area-inset-top) + 12px);left:12px;width:60px;height:60px;border-radius:50%;border:0;background:rgba(255,255,255,.8);font-size:30px;box-shadow:0 4px 12px rgba(0,0,0,.18)}
 .bubble{position:absolute;left:50%;top:calc(env(safe-area-inset-top) + 14px);transform:translateX(-50%) scale(.9);max-width:70%;background:#fff;border-radius:22px;padding:10px 16px;font-size:18px;font-weight:800;text-align:center;box-shadow:0 6px 16px rgba(0,0,0,.15);opacity:0;transition:.2s;pointer-events:none}
 .bubble.show{opacity:1;transform:translateX(-50%) scale(1)}
@@ -44,7 +45,8 @@ input[type=text]{flex:1}
 label.f{display:block;font-weight:700;font-size:14px;margin:12px 0 5px}
 input[type=range]{width:100%}
 .hint{font-size:13px;opacity:.75;margin:4px 0}
-.eyecv{width:100%;max-width:420px;aspect-ratio:1;display:block;margin:6px auto;border-radius:16px;background:#eee;touch-action:none}
+.eyecv{width:100%;max-width:420px;aspect-ratio:1;max-height:44vh;display:block;margin:6px auto;border-radius:16px;background:#f4f4f4}
+.card.sticky{position:sticky;top:-6px;z-index:5;box-shadow:0 6px 18px -8px rgba(0,0,0,.3)}
 .msg{padding:8px 10px;border-radius:12px;background:#e8f7ee;margin:8px 0;font-size:14px}
 .msg.warn{background:#fff1d6}
 .voice{font-size:13px;padding:3px 0;border-bottom:1px dashed var(--line)}
