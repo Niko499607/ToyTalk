@@ -1,10 +1,12 @@
 'use strict';
-/* Игрушки-говорушки — игрушки оживают и разговаривают. Всё хранится на устройстве. */
+/* Оживайка — игрушки оживают и разговаривают. Всё хранится на устройстве. */
 
+const APP_NAME = 'Оживайка';          // название приложения — меняется здесь (и в index.html / manifest.webmanifest)
 const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-US', name: 'English' }, sr: { code: 'sr-RS', name: 'Srpski' } };
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
+const MAX_REC_MS = 12000;
 
-const VERSION = '2.0';
+const VERSION = '2.1';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
@@ -71,8 +73,9 @@ function defaultState() {
   };
 }
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.set('state', state), 150); }
+// fx — на сколько полутонов «игрушечный голос» выше записи; vname — выбранные голоса озвучки по языкам
 function newToy() {
-  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, mouthW: 0.08, cut: null, pitch: 1.6, rate: 1.0, phrases: [{ t: 'Привет!', lang: 'ru' }] };
+  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, mouthW: 0.08, cut: null, pitch: 1.6, rate: 1.0, fx: 5, vname: {}, phrases: [{ t: 'Привет!', lang: 'ru' }] };
 }
 
 /* удержание кнопки (защита от случайных нажатий ребёнка) */
@@ -88,22 +91,26 @@ function bindHold(el, cb, ms = 1450) {
 /* ---------------- всплывающее сообщение ---------------- */
 function toast(text) {
   const t = h('div', { class: 'msg', style: 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99;box-shadow:0 6px 18px rgba(0,0,0,.25);background:#fff' }, text);
-  document.body.append(t); setTimeout(() => t.remove(), 3000);
+  document.body.append(t); setTimeout(() => t.remove(), 3200);
 }
 
-/* ---------------- голос ---------------- */
+/* ---------------- голос (встроенный синтезатор) ---------------- */
 let voices = [];
 function loadVoices() { try { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; } catch (e) { voices = []; } }
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', loadVoices); }
 
-function pickVoice(lang) {
-  const norm = v => v.lang.replace('_', '-').toLowerCase();
-  const code = LANGS[lang].code.toLowerCase();
-  let v = voices.find(x => norm(x) === code);
-  if (v) return v;
+const vnorm = v => v.lang.replace('_', '-').toLowerCase();
+function voicesFor(lang) {
   const prefixes = lang === 'sr' ? SR_FALLBACK : [lang];
-  for (const p of prefixes) { v = voices.find(x => norm(x).startsWith(p)); if (v) return v; }
-  return null;
+  return voices.filter(v => prefixes.some(p => vnorm(v).startsWith(p)));
+}
+function pickVoice(lang, toy) {
+  const want = toy && toy.vname && toy.vname[lang];
+  if (want) { const v = voices.find(x => (x.voiceURI || x.name) === want); if (v) return v; }
+  const code = LANGS[lang].code.toLowerCase();
+  let v = voices.find(x => vnorm(x) === code);
+  if (v) return v;
+  return voicesFor(lang)[0] || null;
 }
 
 let talkSafety = null, speechWarm = false, speakId = 0;
@@ -111,34 +118,44 @@ let talkSafety = null, speechWarm = false, speakId = 0;
 function warmSpeech() { if (speechWarm || !window.speechSynthesis) return; speechWarm = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { } }
 document.addEventListener('pointerdown', warmSpeech, { once: true, capture: true });
 
+function stopSpeech() { speakId++; clearTimeout(talkSafety); try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { } Voice.stop(true); }
+
+/* Говорит фразу: если есть запись голоса — воспроизводит её (с «игрушечным» голосом), иначе озвучивает текст.
+   Рот игрушки двигается по настоящему звуку (запись) или по буквам текста (синтезатор). */
 function speak(phrase, toy, pp, onDone) {
-  const text = phrase.t;
+  const text = phrase.t || '';
   const lang = LANGS[phrase.lang] ? phrase.lang : 'ru';
-  const est = clamp(text.length * 85, 700, 9000);
-  const id = ++speakId;
-  let finished = false, started = false, startFallback = null;
+  stopSpeech();
+  const id = speakId;
+  let finished = false;
   const mine = () => id === speakId;
-  const begin = () => { if (started || finished || !mine()) return; started = true; pp && pp.talk(true); };   // рот начинает двигаться, когда звук реально пошёл
-  const done = () => {
-    if (finished) return; finished = true;
-    if (mine()) { clearTimeout(talkSafety); pp && pp.talk(false); }
-    clearTimeout(startFallback); onDone && onDone();
-  };
-  clearTimeout(talkSafety);
-  talkSafety = setTimeout(done, est + 4000);          // страховка, если озвучка не сообщит о конце
+  const done = () => { if (finished) return; finished = true; if (mine()) clearTimeout(talkSafety); onDone && onDone(); };
+
+  if (phrase.rec) {
+    Voice.playRec(phrase.rec, toy && toy.fx != null ? toy.fx : 5, pp, done).catch(() => { toast('Не удалось воспроизвести запись'); done(); });
+    return;
+  }
+
+  const rate = clamp(toy ? toy.rate : 1, 0.5, 1.5);
+  const est = clamp(text.length * 85 / rate, 700, 9000);
+  const sync = new Voice.TextSync(text, rate);
+  let started = false, startFallback = null, raf = 0;
+  const lip = () => { if (!started || finished || !mine()) return; const s = sync.sample(performance.now()); pp && pp.drive(s.o, s.w, s.r); raf = requestAnimationFrame(lip); };
+  const begin = () => { if (started || finished || !mine()) return; started = true; sync.start(); pp && pp.talk(true); lip(); };   // рот начинает двигаться, когда звук реально пошёл
+  const end = () => { cancelAnimationFrame(raf); clearTimeout(startFallback); if (mine()) pp && pp.talk(false); done(); };
+  talkSafety = setTimeout(end, est + 4000);           // страховка, если озвучка не сообщит о конце
   startFallback = setTimeout(begin, 1500);            // если озвучка не сообщит о начале
-  if (!window.speechSynthesis) { clearTimeout(startFallback); begin(); setTimeout(done, est); return; }
+  if (!window.speechSynthesis) { clearTimeout(startFallback); begin(); setTimeout(end, est); return; }
   try {
-    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LANGS[lang].code;
-    const v = pickVoice(lang); if (v) u.voice = v;
+    const v = pickVoice(lang, toy); if (v) u.voice = v;
     u.pitch = clamp(toy ? toy.pitch : 1.5, 0.1, 2);
-    u.rate = clamp(toy ? toy.rate : 1, 0.5, 1.5);
-    u.onstart = begin; u.onboundary = () => { if (started && mine() && pp) pp.beat(); };
-    u.onend = done; u.onerror = done;
+    u.rate = rate;
+    u.onstart = begin; u.onboundary = e => { if (started && mine()) { sync.boundary(e.charIndex || 0); pp && pp.beat(); } };
+    u.onend = end; u.onerror = end;
     speechSynthesis.speak(u);
-  } catch (e) { begin(); setTimeout(done, est); }
+  } catch (e) { begin(); setTimeout(end, est); }
 }
 
 /* ---------------- фото ---------------- */
@@ -158,7 +175,7 @@ async function fileToPhoto(file) {
 /* ---------------- экраны ---------------- */
 function mount(view) {
   if (puppet) { puppet.stop(); puppet = null; }
-  try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { }
+  stopSpeech();
   $app.textContent = ''; $app.append(view);
 }
 
@@ -193,6 +210,8 @@ function openMenu() {
   document.body.append(ov);
 }
 
+const hasVoice = p => !!(p && ((p.t && p.t.trim()) || p.rec));
+
 /* ЭКРАН ИГРЫ */
 function showPlay(id) {
   const toy = state.toys.find(t => t.id === id); if (!toy) return showHome();
@@ -204,11 +223,11 @@ function showPlay(id) {
   const pp = puppet;
   let last = -1, busy = false, bt = null;
   const say = () => {
-    const pool = [...toy.phrases, ...state.shared.filter(p => !toy.noShared)].filter(p => p.t && p.t.trim());
+    const pool = [...toy.phrases, ...state.shared.filter(p => !toy.noShared)].filter(hasVoice);
     if (!pool.length) return;
     let i; do { i = Math.floor(Math.random() * pool.length); } while (pool.length > 1 && i === last);
     last = i; busy = true;
-    bubble.textContent = pool[i].t; bubble.classList.add('show');
+    bubble.textContent = pool[i].t || '🎙'; bubble.classList.add('show');
     speak(pool[i], toy, pp, () => { busy = false; clearTimeout(bt); bt = setTimeout(() => bubble.classList.remove('show'), 1200); });
   };
   // реакция мгновенная (прыжок и моргание), пока синтезатор речи раскачивается
@@ -240,16 +259,41 @@ function renderToys(body) {
     h('button', { class: 'btn bad sm', onclick: () => { if (confirm(`Удалить «${t.name || 'игрушку'}»?`)) { state.toys = state.toys.filter(x => x.id !== t.id); save(); showParent('toys'); } } }, '✕'))));
 }
 
-/* редактор списка фраз (общий для игрушки и общих фраз) */
+/* редактор списка фраз (общий для игрушки и общих фраз): текст, язык, прослушать, записать свой голос */
+let activeRec = null;        // идущая сейчас запись: { handle, btn }
+async function recordInto(p, btn, redraw) {
+  if (activeRec) { const a = activeRec; activeRec = null; const url = await a.handle.stop(); return a.finish(url); }
+  if (!Voice.supported()) return toast('Запись голоса не поддерживается в этом браузере');
+  stopSpeech();
+  let handle;
+  try { handle = await Voice.record(MAX_REC_MS, ms => { if (activeRec) btn.textContent = `■ ${(ms / 1000).toFixed(1)} с`; if (ms >= MAX_REC_MS) { const a = activeRec; activeRec = null; a && a.handle.stop().then(a.finish); } }); }
+  catch (e) { return toast('Нет доступа к микрофону. Разрешите его для этого сайта в настройках браузера.'); }
+  btn.classList.add('rec'); btn.textContent = '■ 0.0 с';
+  activeRec = {
+    handle,
+    finish: async url => {
+      btn.classList.remove('rec');
+      if (!url) return redraw();
+      try {
+        const c = await Voice.check(url);
+        if (!c.ok) { toast('Почти не слышно — говорите ближе к микрофону'); return redraw(); }
+        p.rec = url; p.recSec = Math.round(c.sec * 10) / 10; toast('Записано ✓');
+      } catch (e) { toast('Не удалось прочитать запись'); }
+      redraw();
+    }
+  };
+}
 function phraseEditor(list, toy) {
   const box = h('div');
   const draw = () => {
     box.textContent = '';
     list.forEach((p, i) => {
-      const inp = h('input', { type: 'text', value: p.t, placeholder: 'Что скажет…', oninput: e => { p.t = e.target.value; } });
+      const inp = h('input', { type: 'text', value: p.t, placeholder: p.rec ? 'Подпись (необязательно)' : 'Что скажет…', oninput: e => { p.t = e.target.value; } });
       const sel = h('select', { onchange: e => { p.lang = e.target.value; } }, Object.entries(LANGS).map(([k, l]) => h('option', { value: k, selected: p.lang === k }, k.toUpperCase())));
-      box.append(h('div', { class: 'row', style: 'margin-bottom:7px' }, inp, sel,
-        h('button', { class: 'btn ok sm', onclick: () => speak(p, toy || { pitch: 1.5, rate: 1 }, null) }, '▶'),
+      const mic = h('button', { class: 'btn sm ' + (p.rec ? 'alt' : 'mic'), onclick: () => recordInto(p, mic, draw), 'aria-label': 'Записать голос' }, p.rec ? `🎙 ${p.recSec || ''} с ↻` : '🎙');
+      box.append(h('div', { class: 'row wrap', style: 'margin-bottom:8px' }, inp, sel,
+        h('button', { class: 'btn ok sm', onclick: () => { if (hasVoice(p)) speak(p, toy || { pitch: 1.5, rate: 1, fx: 5 }, null); } }, '▶'), mic,
+        p.rec ? h('button', { class: 'btn alt sm', title: 'Убрать запись', onclick: () => { delete p.rec; delete p.recSec; draw(); } }, '🗑') : null,
         h('button', { class: 'btn alt sm', onclick: () => { list.splice(i, 1); draw(); } }, '✕')));
     });
     box.append(h('button', { class: 'btn alt sm', onclick: () => { list.push({ t: '', lang: list.length ? list[list.length - 1].lang : 'ru' }); draw(); } }, '＋ Фраза'));
@@ -258,14 +302,15 @@ function phraseEditor(list, toy) {
 }
 
 function renderShared(body) {
-  body.append(h('div', { class: 'hint' }, 'Эти фразы могут сказать все игрушки. У каждой игрушки есть ещё свои.'));
+  body.append(h('div', { class: 'hint' }, 'Эти фразы могут сказать все игрушки. У каждой игрушки есть ещё свои. К любой фразе можно записать настоящий голос (🎙) — он зазвучит «игрушечным» голосом.'));
   const ed = phraseEditor(state.shared, null);
-  body.append(h('div', { class: 'card' }, ed), h('button', { class: 'btn', onclick: () => { state.shared = state.shared.filter(p => p.t.trim()); save(); toast('Сохранено'); showParent('shared'); } }, 'Сохранить'));
+  body.append(h('div', { class: 'card' }, ed), h('button', { class: 'btn', onclick: () => { state.shared = state.shared.filter(hasVoice); save(); toast('Сохранено'); showParent('shared'); } }, 'Сохранить'));
 }
 
 /* РЕДАКТОР ИГРУШКИ */
 function showEditToy(toy, isNew) {
   const st = { step: 0, mode: 'eyes', orig: null, mask: null, tol: 38, brush: 26, drawing: false, pending: false, token: 0 };
+  if (toy.fx == null) toy.fx = 5; if (!toy.vname) toy.vname = {};
   const status = h('div', { class: 'hint' });
   const stage = h('div', { class: 'stage eyecv' });
   let preview = null;
@@ -356,18 +401,34 @@ function showEditToy(toy, isNew) {
   const mouthIn = h('input', { type: 'range', min: 0.03, max: 0.2, step: 0.005, value: toy.mouthW, oninput: e => { toy.mouthW = +e.target.value; rig(); } });
   const pitchIn = h('input', { type: 'range', min: 0.5, max: 2, step: 0.05, value: toy.pitch, oninput: e => { toy.pitch = +e.target.value; } });
   const rateIn = h('input', { type: 'range', min: 0.6, max: 1.4, step: 0.05, value: toy.rate, oninput: e => { toy.rate = +e.target.value; } });
+  const fxVal = h('b', {}, '');
+  const fxLabel = v => v === 0 ? 'без изменений' : (v > 0 ? `выше на ${v}` : `ниже на ${-v}`);
+  fxVal.textContent = fxLabel(toy.fx);
+  const fxIn = h('input', { type: 'range', min: -6, max: 12, step: 1, value: toy.fx, oninput: e => { toy.fx = +e.target.value; fxVal.textContent = fxLabel(toy.fx); } });
   const ed = phraseEditor(toy.phrases, toy);
+
+  // выбор голоса синтезатора для каждого языка
+  loadVoices();
+  const voicePick = h('div');
+  Object.keys(LANGS).forEach(lang => {
+    const list = voicesFor(lang); if (!list.length) return;
+    const cur = toy.vname[lang] || '';
+    const sel = h('select', { style: 'width:100%', onchange: e => { toy.vname[lang] = e.target.value; } },
+      h('option', { value: '' }, 'Автоматически'), list.map(v => h('option', { value: v.voiceURI || v.name, selected: (v.voiceURI || v.name) === cur }, `${v.name} (${v.lang})`)));
+    voicePick.append(h('label', { class: 'f' }, 'Голос озвучки — ' + LANGS[lang].name), sel);
+  });
+  if (!voicePick.children.length) voicePick.append(h('div', { class: 'msg warn' }, 'Голоса озвучки не найдены. Установите их в настройках телефона («Синтез речи»), либо запишите свой голос к фразам кнопкой 🎙.'));
 
   const test = () => {
     if (!puppet || !puppet.ready) return;
-    const pool = toy.phrases.filter(p => p.t.trim()); const ph = pool[0] || { t: 'Привет!', lang: 'ru' };
+    const all = toy.phrases.filter(hasVoice); const ph = all.find(p => p.rec) || all[0] || { t: 'Привет!', lang: 'ru' };
     const pp = puppet; pp.animate = true; pp.poke();
     speak(ph, toy, pp, () => setTimeout(() => { if (puppet === pp) { pp.animate = false; } }, 600));
   };
 
   const saveBtn = h('button', { class: 'btn', onclick: () => {
     if (!toy.photo) return toast('Добавьте фото');
-    toy.name = toy.name.trim() || 'Игрушка'; toy.phrases = toy.phrases.filter(p => p.t.trim());
+    toy.name = toy.name.trim() || 'Игрушка'; toy.phrases = toy.phrases.filter(hasVoice);
     toy.cut = st.mask && st.orig ? maskToCanvas(st.orig, st.mask).toDataURL('image/png') : null;
     const i = state.toys.findIndex(t => t.id === toy.id);
     if (i >= 0) state.toys[i] = toy; else state.toys.push(toy);
@@ -402,9 +463,14 @@ function showEditToy(toy, isNew) {
         h('label', { class: 'f' }, 'Ширина рта (красная линия)'), mouthIn),
       h('div', { class: 'card' },
         h('b', {}, 'Голос игрушки'),
-        h('label', { class: 'f' }, 'Высота голоса (выше — тоньше и детскее)'), pitchIn,
+        h('div', { class: 'hint' }, 'Если к фразе записан живой голос (🎙), игрушка говорит им, а рот двигается по настоящему звуку. Иначе фразу озвучивает синтезатор.'),
+        h('label', { class: 'f' }, h('span', {}, 'Игрушечный голос для записей: '), fxVal), fxIn,
+        h('div', { class: 'hint' }, 'Поднимает записанный голос выше, как у маленького зверька. Разным игрушкам можно задать разное — одна запись прозвучит по-разному.'),
+        voicePick,
+        h('label', { class: 'f' }, 'Высота голоса синтезатора'), pitchIn,
+        h('div', { class: 'hint' }, 'Выше 1.7 у некоторых голосов звучит «роботом» — тогда лучше записать свой голос.'),
         h('label', { class: 'f' }, 'Скорость речи'), rateIn),
-      h('div', { class: 'card' }, h('b', {}, 'Свои фразы игрушки'), h('div', { class: 'hint' }, 'Язык фразы выбирается справа: RU, EN или SR.'), ed),
+      h('div', { class: 'card' }, h('b', {}, 'Свои фразы игрушки'), h('div', { class: 'hint' }, 'Язык фразы выбирается справа: RU, EN или SR. 🎙 — записать свой голос (до 12 секунд), ▶ — прослушать.'), ed),
       saveBtn));
   mount(view); openScene(); upStatus();
 }
@@ -412,7 +478,10 @@ function showEditToy(toy, isNew) {
 /* ГОЛОС */
 function renderVoice(body) {
   loadVoices();
-  if (!window.speechSynthesis) { body.append(h('div', { class: 'msg warn' }, 'Этот браузер не умеет озвучивать текст. Игрушки будут двигаться, но молча.')); return; }
+  body.append(h('div', { class: 'card' }, h('b', {}, 'Свой голос'),
+    h('div', { class: 'hint' }, 'К любой фразе (у игрушки или в «Общих фразах») можно записать живой голос кнопкой 🎙: папа, мама или сам ребёнок. Запись обрезается, выравнивается по громкости и звучит «игрушечным» голосом — высоту задаёте в настройках игрушки. Рот двигается по настоящему звуку.'),
+    h('div', { class: 'hint' }, Voice.supported() ? 'Запись голоса на этом устройстве поддерживается.' : 'Запись голоса на этом устройстве недоступна.')));
+  if (!window.speechSynthesis) { body.append(h('div', { class: 'msg warn' }, 'Этот браузер не умеет озвучивать текст. Игрушки будут двигаться, но молча — используйте записи голоса.')); return; }
   const sample = { ru: 'Привет, давай играть!', en: "Hello, let's play!", sr: 'Zdravo, hajde da se igramo!' };
   body.append(h('div', { class: 'hint' }, 'Проверьте, как звучат языки на этом телефоне. Если для языка нет голоса, установите его в настройках Android: «Синтез речи» → Google → «Установить голосовые данные».'));
   Object.keys(LANGS).forEach(k => {
@@ -427,18 +496,18 @@ function renderVoice(body) {
 
 /* О ПРИЛОЖЕНИИ */
 function renderAbout(body) {
-  body.append(h('div', { class: 'card' }, h('b', {}, 'Игрушки-говорушки'), h('div', { class: 'hint' }, 'Версия ' + VERSION),
-    h('div', { class: 'hint' }, 'Все данные хранятся только на этом телефоне.')),
+  body.append(h('div', { class: 'card' }, h('b', {}, APP_NAME), h('div', { class: 'hint' }, 'Версия ' + VERSION),
+    h('div', { class: 'hint' }, 'Все данные и записи голоса хранятся только на этом телефоне.')),
     h('div', { class: 'card' }, h('b', {}, 'В меню'), FEATURES.map(f => h('div', { class: 'voice' }, `${f.icon} ${f.label} — ${f.ready ? 'работает' : 'скоро'}`))));
 }
 
 /* КОПИЯ */
 function renderBackup(body) {
   body.append(
-    h('div', { class: 'card' }, h('b', {}, 'Сохранить копию'), h('div', { class: 'hint' }, 'Один файл со всеми игрушками, фото и фразами. Храните его в надёжном месте.'),
+    h('div', { class: 'card' }, h('b', {}, 'Сохранить копию'), h('div', { class: 'hint' }, 'Один файл со всеми игрушками, фото, записями голоса и фразами. Храните его в надёжном месте.'),
       h('button', { class: 'btn', onclick: () => {
         const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
-        const a = h('a', { href: URL.createObjectURL(blob), download: `toytalk-${new Date().toISOString().slice(0, 10)}.json` }); document.body.append(a); a.click(); a.remove();
+        const a = h('a', { href: URL.createObjectURL(blob), download: `ozhivayka-${new Date().toISOString().slice(0, 10)}.json` }); document.body.append(a); a.click(); a.remove();
       } }, '⬇ Скачать копию')),
     h('div', { class: 'card' }, h('b', {}, 'Восстановить из копии'), h('div', { class: 'hint' }, 'Текущие данные будут заменены.'),
       h('input', { type: 'file', accept: '.json,application/json', onchange: async e => {
@@ -447,11 +516,11 @@ function renderBackup(body) {
           const d = JSON.parse(await f.text());
           if (!d || !Array.isArray(d.toys) || !Array.isArray(d.shared)) throw new Error('bad');
           if (!confirm(`Заменить данные? В копии игрушек: ${d.toys.length}`)) return;
-          d.toys.forEach(t => { t.id = t.id || uid(); t.eyes = t.eyes || []; t.phrases = t.phrases || []; t.eyeR = t.eyeR || 0.05; t.mouthW = t.mouthW || 0.08; t.pitch = t.pitch || 1.5; t.rate = t.rate || 1; });
+          d.toys.forEach(t => { t.id = t.id || uid(); t.eyes = t.eyes || []; t.phrases = t.phrases || []; t.eyeR = t.eyeR || 0.05; t.mouthW = t.mouthW || 0.08; t.pitch = t.pitch || 1.5; t.rate = t.rate || 1; if (t.fx == null) t.fx = 5; t.vname = t.vname || {}; });
           state = d; save(); toast('Восстановлено'); showParent('toys');
         } catch (err) { toast('Это не файл копии'); }
       } })),
-    h('div', { class: 'card' }, h('b', {}, 'Стереть всё'), h('div', { class: 'hint' }, 'Удалит игрушки и фразы с этого устройства.'),
+    h('div', { class: 'card' }, h('b', {}, 'Стереть всё'), h('div', { class: 'hint' }, 'Удалит игрушки, записи и фразы с этого устройства.'),
       h('button', { class: 'btn bad', onclick: () => { if (confirm('Точно стереть всё?')) { state = defaultState(); save(); showParent('toys'); } } }, 'Стереть')));
 }
 
@@ -459,6 +528,7 @@ function renderBackup(body) {
 (async function init() {
   state = (await DB.get('state')) || defaultState();
   if (!Array.isArray(state.toys)) state.toys = [];
+  state.toys.forEach(t => { if (t.fx == null) t.fx = 5; if (!t.vname) t.vname = {}; });
   if (!Array.isArray(state.shared)) state.shared = defaultState().shared;
   showHome();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });

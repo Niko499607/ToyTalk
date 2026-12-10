@@ -1,0 +1,5 @@
+/* v2.1: запись голоса */
+.btn.mic{background:#7b5cff}
+.btn.rec{background:var(--bad);animation:recpulse 1s ease-in-out infinite}
+@keyframes recpulse{0%,100%{box-shadow:0 0 0 0 rgba(229,72,77,.5)}50%{box-shadow:0 0 0 7px rgba(229,72,77,0)}}
+.row.wrap input[type=text]{flex:1 1 120px}
