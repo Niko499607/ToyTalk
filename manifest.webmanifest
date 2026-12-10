@@ -1,6 +1,6 @@
 {
-  "name": "Оживайка",
-  "short_name": "Оживайка",
+  "name": "My Toy",
+  "short_name": "My Toy",
   "description": "Мягкие игрушки оживают и разговаривают",
   "start_url": "./index.html",
   "scope": "./",

@@ -1,5 +1,5 @@
-const CACHE = 'toytalk-v5';
-const FILES = ['./', 'index.html', 'style.css', 'style2.css', 'app.js', 'puppet.js', 'voice.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'toytalk-v6';
+const FILES = ['./', 'index.html', 'style.css', 'style2.css', 'app.js', 'puppet.js', 'voice.js', 'cutout.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });

@@ -52,6 +52,53 @@ const Voice = (() => {
     return { data: out, peak: pk };
   }
 
+  /* ---------- разбор речи по кадрам: форманты (F1 — раскрытие рта, F2 — «и/э» против «у/о»), громкость, шипящие ---------- */
+  const FPS = 62.5;                                    // кадров разбора в секунду (шаг 16 мс)
+  function analyzeTrack(x, sr) {
+    const tsr = 8000, f = sr / tsr, m = Math.floor(x.length / f), y = new Float32Array(m);
+    for (let i = 0; i < m; i++) { const p = i * f, j = Math.floor(p), k = Math.min(x.length - 1, Math.floor(p + f)); let s = 0, c = 0; for (let q = j; q <= k; q++) { s += x[q]; c++; } y[i] = s / c; }
+    const win = 200, hop = 128, ord = 10, nF = Math.max(1, Math.floor((m - win) / hop) + 1), out = { o: new Float32Array(nF), w: new Float32Array(nF), r: new Float32Array(nF), n: nF, fps: tsr / hop };
+    const ham = new Float32Array(win); for (let i = 0; i < win; i++) ham[i] = 0.54 - 0.46 * Math.cos(2 * Math.PI * i / (win - 1));
+    const fr = new Float32Array(win), r = new Float32Array(ord + 1), A = new Float32Array(ord + 1), tmp = new Float32Array(ord + 1);
+    const nf = 96, fr0 = 200, df = 40, env = new Float32Array(nf);
+    const F1 = new Float32Array(nF), F2 = new Float32Array(nF), G = new Float32Array(nF), FR = new Float32Array(nF), VO = new Float32Array(nF);
+    for (let t = 0; t < nF; t++) {
+      const s0 = t * hop; let e = 0;
+      for (let i = 0; i < win; i++) { const v = y[s0 + i] - (i ? 0.97 * y[s0 + i - 1] : 0); fr[i] = v * ham[i]; }
+      let raw = 0; for (let i = 0; i < win; i++) raw += y[s0 + i] * y[s0 + i];
+      const db = 20 * Math.log10(Math.sqrt(raw / win) + 1e-6); G[t] = sstep01((db + 46) / 18);
+      for (let l = 0; l <= ord; l++) { let a = 0; for (let i = l; i < win; i++) a += fr[i] * fr[i - l]; r[l] = a; }
+      // голос ли это: сильная периодичность на частотах 80–400 Гц
+      let pk = 0; { let r0 = 0; for (let i = 0; i < win; i++) r0 += y[s0 + i] * y[s0 + i]; for (let lag = 20; lag <= 100; lag++) { let a = 0; for (let i = lag; i < win; i++) a += y[s0 + i] * y[s0 + i - lag]; if (a / (r0 + 1e-9) > pk) pk = a / (r0 + 1e-9); } }
+      VO[t] = pk;
+      r[0] = r[0] * 1.0001 + 1e-9; A.fill(0); A[0] = 1; let err = r[0];
+      for (let i = 1; i <= ord; i++) { let acc = r[i]; for (let j = 1; j < i; j++) acc += A[j] * r[i - j]; const k = -acc / err; tmp.set(A); for (let j = 1; j < i; j++) A[j] = tmp[j] + k * tmp[i - j]; A[i] = k; err *= (1 - k * k); if (err <= 0) break; }
+      for (let q = 0; q < nf; q++) { const wq = 2 * Math.PI * (fr0 + q * df) / tsr; let re = 1, im = 0; for (let j = 1; j <= ord; j++) { re += A[j] * Math.cos(wq * j); im -= A[j] * Math.sin(wq * j); } env[q] = 1 / (re * re + im * im + 1e-12); }
+      const peaks = []; for (let q = 1; q < nf - 1; q++) if (env[q] > env[q - 1] && env[q] >= env[q + 1]) peaks.push(fr0 + q * df);
+      let f1 = peaks.find(p => p >= 260) || 500, f2 = peaks.find(p => p > f1 + 250) || Math.min(2400, f1 + 700);
+      F1[t] = f1; F2[t] = f2;
+      let hi = 0, lo = 0; for (let q = 0; q < nf; q++) { const fq = fr0 + q * df; if (fq >= 3000) hi += env[q]; else if (fq <= 1000) lo += env[q]; } FR[t] = hi / (hi + lo + 1e-12);
+    }
+    // сглаживание формант медианой по трём кадрам, затем превращаем в форму рта
+    const med3 = (a, i) => { const p = a[Math.max(0, i - 1)], q = a[i], z = a[Math.min(nF - 1, i + 1)]; return Math.max(Math.min(p, q), Math.min(Math.max(p, q), z)); };
+    for (let t = 0; t < nF; t++) {
+      const f1 = med3(F1, t), f2 = med3(F2, t), g = G[t], voiced = VO[t] > 0.35;
+      if (voiced) {
+        out.o[t] = g * (0.22 + 0.78 * cl((f1 - 280) / 480));
+        out.w[t] = g * cl((f2 - 1500) / 850) * (f1 < 520 ? 1 : 0.6);
+        out.r[t] = g * cl((1150 - f2) / 450);
+      } else if (FR[t] > 0.35) { out.o[t] = g * 0.2; out.w[t] = g * 0.45; out.r[t] = 0; }      // с, ш, ф: зубки почти сомкнуты
+      else { out.o[t] = g * 0.3; out.w[t] = 0; out.r[t] = 0; }
+    }
+    return out;
+  }
+  const sstep01 = v => { v = Math.min(1, Math.max(0, v)); return v * v * (3 - 2 * v); };
+  const cl = v => Math.min(1, Math.max(0, v));
+  function trackAt(tr, t) {                              // значение формы рта в момент t (сек), линейная интерполяция
+    const p = Math.min(tr.n - 1, Math.max(0, t * tr.fps)), i = Math.floor(p), k = Math.min(tr.n - 1, i + 1), f = p - i;
+    return { o: tr.o[i] * (1 - f) + tr.o[k] * f, w: tr.w[i] * (1 - f) + tr.w[k] * f, r: tr.r[i] * (1 - f) + tr.r[k] * f };
+  }
+
   /* ---------- запись и воспроизведение ---------- */
   const supported = () => !!(W.navigator && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && W.MediaRecorder);
   const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
@@ -89,7 +136,9 @@ const Voice = (() => {
     const key = url.length + ':' + url.slice(-40) + ':' + semis.toFixed(1);
     if (!cache.has(key)) cache.set(key, (async () => {
       const d = await decode(url), t = trimNorm(d.data, d.sr), out = pitchShift(t.data, d.sr, semis);
-      const buf = audio().createBuffer(1, out.length, d.sr); buf.copyToChannel(out, 0); return buf;
+      const buf = audio().createBuffer(1, out.length, d.sr); buf.copyToChannel(out, 0);
+      let track = null; try { track = analyzeTrack(t.data, d.sr); } catch (e) { }      // форма рта считается по исходному голосу (до сдвига высоты) и совпадает по времени
+      return { buf, track };
     })().catch(e => { cache.delete(key); throw e; }));
     return cache.get(key);
   }
@@ -106,11 +155,11 @@ const Voice = (() => {
   async function playRec(url, semis, pp, onDone) {
     stop(true);
     const c = audio(); if (!c) throw new Error('no audio');
-    const buf = await prepared(url, semis);
-    const src = c.createBufferSource(); src.buffer = buf;
+    const prep = await prepared(url, semis), track = prep.track;
+    const src = c.createBufferSource(); src.buffer = prep.buf;
     const an = c.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0.15;
     src.connect(an); an.connect(c.destination);
-    const td = new Float32Array(an.fftSize), fd = new Uint8Array(an.frequencyBinCount);
+    const LEAD = 0.045, td = new Float32Array(an.fftSize), fd = new Uint8Array(an.frequencyBinCount);
     let raf = 0, ended = false;
     const h = {
       end(silent) {
@@ -122,12 +171,14 @@ const Voice = (() => {
     };
     const tick = () => {
       if (ended) return;
-      an.getFloatTimeDomainData(td); an.getByteFrequencyData(fd);
-      const s = lipShape(td, fd, c.sampleRate, an.fftSize); if (pp) pp.drive(s.o, s.w, s.r);
+      let s;
+      if (track) s = trackAt(track, c.currentTime - (c.outputLatency || 0) - t0 + LEAD);                        // рот чуть опережает звук, как у живого человека
+      else { an.getFloatTimeDomainData(td); an.getByteFrequencyData(fd); s = lipShape(td, fd, c.sampleRate, an.fftSize); }
+      if (pp) pp.drive(s.o, s.w, s.r);
       raf = requestAnimationFrame(tick);
     };
     src.onended = () => h.end(false);
-    cur = h; if (pp) pp.talk(true); src.start(); tick();
+    cur = h; if (pp) pp.talk(true); const t0 = c.currentTime + 0.02; src.start(t0); tick();
     return h;
   }
 
@@ -162,6 +213,6 @@ const Voice = (() => {
       const u = U[k]; return { o: u.o, w: u.w, r: u.r };
     }
   }
-  return { pitchShift, wsola, trimNorm, visemeTrack, TextSync, lipShape, record, playRec, stop, check, supported };
+  return { analyzeTrack, trackAt, pitchShift, wsola, trimNorm, visemeTrack, TextSync, lipShape, record, playRec, stop, check, supported };
 })();
 if (typeof module !== 'undefined') module.exports = Voice;

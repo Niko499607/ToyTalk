@@ -119,6 +119,7 @@ class Puppet {
     this.o = 0; this.w = 0; this.rd = 0;                 // сглаженная форма рта: раскрытие, растяжение (и/э), округление (у/о)
     this.tg = { o: 0, w: 0, r: 0 }; this.extT = -1e9;   // целевая форма (её задаёт озвучка через drive)
     this.en = 0; this.prevTo = 0; this.lastOn = 0;
+    this.gx = 0; this.gy = 0; this.gtx = 0; this.gty = 0; this.nextGaze = performance.now() + 1500; this.lookUntil = 0;   // направление взгляда
     this._rs = () => this.resize();
     window.addEventListener('resize', this._rs);
     this.loop = this.loop.bind(this);
@@ -214,6 +215,19 @@ class Puppet {
       if (this.rows[j].seam === 1 && this.rows[j + 1].seam === 2) continue;   // щель рта — дырка
       for (let i = 0; i < nx - 1; i++) { const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1; idx.push(a, b, c, b, d, c); }
     }
+    // линия рта может быть наклонной и изогнутой (улыбка): строки сетки возле рта идут вдоль неё, поэтому щель рта повторяет линию на фото
+    this.cOff = new Float32Array(nx * R); this.mS = t.mouthS || 0; this.mSag = t.mouthSag || 0;
+    if (m && (this.mS || this.mSag)) {
+      for (let j = 0; j < R; j++) {
+        const dv = Math.abs(this.rows[j].v - m.y) / (this.jawDepth * 0.9), by = 1 - sstep((dv - 0.25) / 1.2);
+        if (by <= 0) continue;
+        for (let i = 0; i < nx; i++) {
+          const dx = this.xs[i] - m.x, bx = 1 - sstep((Math.abs(dx) / mw - 1.5) / 2.5);
+          this.cOff[j * nx + i] = by * bx * (this.mS * dx + this.mSag * Math.max(0, 1 - (dx / (mw * 1.1)) ** 2));
+        }
+      }
+      for (let j = 0; j < R; j++) for (let i = 0; i < nx; i++) uv[(j * nx + i) * 2 + 1] = Math.min(1, Math.max(0, uv[(j * nx + i) * 2 + 1] + this.cOff[j * nx + i]));
+    }
     this.pos = new Float32Array(nx * R * 2); this.nIdx = idx.length;
     const gl = this.gl;
     if (gl) {
@@ -264,7 +278,7 @@ class Puppet {
   /* ---------- анимация ---------- */
   step(dt, now) {
     this.t += dt; const t = this.t;
-    if (!this.animate) { this.blink = 0; this.J = 0; this.o = this.w = this.rd = this.en = 0; this.hop = this.sq = this.lean = this.nod = 0; return; }
+    if (!this.animate) { this.blink = 0; this.J = 0; this.o = this.w = this.rd = this.en = 0; this.gx = this.gy = 0; this.hop = this.sq = this.lean = this.nod = 0; return; }
     // моргание
     if (this.blinkStart < 0 && now > this.nextBlink) this.blinkStart = now;
     if (this.blinkStart >= 0) {
@@ -301,6 +315,18 @@ class Puppet {
       }
     }
     this.nod = this.o * 0.012;
+    // взгляд: иногда оглядывается, а если ребёнок коснулся экрана — смотрит туда
+    if (now > this.lookUntil && now > this.nextGaze) {
+      if (Math.random() < 0.45) { this.gtx = 0; this.gty = 0; } else { this.gtx = (Math.random() - 0.5) * 1.5; this.gty = (Math.random() - 0.5) * 0.8; }
+      this.nextGaze = now + 1200 + Math.random() * 3000;
+    }
+    if (this.lookUntil && now > this.lookUntil) { this.lookUntil = 0; this.gtx = 0; this.gty = 0; }
+    this.gx += (this.gtx - this.gx) * (1 - Math.exp(-dt * 13)); this.gy += (this.gty - this.gy) * (1 - Math.exp(-dt * 13));
+  }
+  look(clientX, clientY) {         // игрушка смотрит на точку экрана
+    const eyes = this.toy.eyes || []; if (!eyes.length || !this.R) return;
+    const q = this.toRel(clientX, clientY), ex = eyes.reduce((a, e) => a + e.x, 0) / eyes.length, ey = eyes.reduce((a, e) => a + e.y, 0) / eyes.length;
+    this.gtx = Math.max(-1, Math.min(1, (q.x - ex) / 0.3)); this.gty = Math.max(-1, Math.min(1, (q.y - ey) / 0.3)); this.lookUntil = performance.now() + 1800;
   }
 
   // позиции всех вершин
@@ -310,7 +336,7 @@ class Puppet {
     const bb = this.bb, bx = (bb.x0 + bb.x1) / 2, by = bb.y1, hb = Math.max(0.2, bb.y1 - bb.y0);
     const breathe = 0.007 * Math.sin(this.t * 2.6);
     const sqT = this.sq + breathe, sx = 1 - 0.6 * sqT, sy = 1 + sqT;
-    const mouth = t.mouth, mw = this.mw, jd = this.jawDepth, ja = this.jawAmp, J = this.o, WD = this.w, RD = this.rd;
+    const mouth = t.mouth, mw = this.mw, jd = this.jawDepth, ja = this.jawAmp * (t.jaw == null ? 1 : t.jaw), J = this.o, WD = this.w, RD = this.rd, tilt = (this.mS || 0) / (ar * ar), gx = this.gx, gy = this.gy, cOff = this.cOff;
     const eff = Math.max(this.blink, 0.16 * WD);               // моргание или прищур на «и/э»
     const doBlink = eff > 0.01 && eyes.length;
     const kBlink = 1 - 0.92 * eff;
@@ -319,7 +345,7 @@ class Puppet {
     for (let j = 0; j < R.length; j++) {
       const row = R[j], v0 = row.v;
       for (let i = 0; i < nx; i++) {
-        const u0 = this.xs[i]; let u = u0, v = v0;
+        const u0 = this.xs[i]; let u = u0, v = v0 + cOff[j * nx + i];
         if (doBlink) {
           for (const e of eyes) {
             const dx = (u0 - e.x) / (r * 2.6), dy = (v0 - e.y) / (rv * 2.6), d = Math.sqrt(dx * dx + dy * dy);
@@ -331,14 +357,20 @@ class Puppet {
             if (v0 < e.y) { const dx = (u0 - e.x) / (r * 3.4), dy = (e.y - v0) / (rv * 4.2); const d = Math.sqrt(dx * dx + dy * dy); if (d < 1) v -= browUp * sstep(1 - d); }
           }
         }
+        if ((gx || gy) && eyes.length) {      // зрачки смещаются вместе с мехом вокруг
+          for (const e of eyes) {
+            const dx = (u0 - e.x) / (r * 2.6), dy = (v0 - e.y) / (rv * 2.6), d = Math.sqrt(dx * dx + dy * dy);
+            if (d < 1) { const wB = d <= 0.45 ? 1 : sstep((1 - d) / 0.55); u += gx * r * 0.3 * wB; v += gy * rv * 0.3 * wB; }
+          }
+        }
         if (mouth) {
           if (J > 0.003) {
-            const a = Math.abs(u0 - mouth.x) / (mw * 1.9);
+            const a = Math.abs(u0 - mouth.x) / (mw * 1.25);
             if (a < 1) {
               const bump = Math.cos(a * Math.PI / 2) ** 2;
               if (row.seam === 2 || (row.seam === 0 && v0 > mouth.y)) {
                 let fy = row.seam === 2 ? 1 : Math.max(0, 1 - (v0 - mouth.y) / jd); fy = fy * fy * (3 - 2 * fy);
-                v += J * ja * bump * fy;
+                const dj = J * ja * bump * fy; v += dj; u -= dj * tilt;
               } else if (row.seam === 1 || (row.seam === 0 && v0 < mouth.y)) {
                 const fu = row.seam === 1 ? 1 : Math.max(0, 1 - (mouth.y - v0) / (jd * 0.35));
                 v -= J * ja * 0.05 * bump * fu * fu;
@@ -377,7 +409,7 @@ class Puppet {
       c.ellipse(this.R.x + (bb.x0 + bb.x1) / 2 * this.Wp, this.floorY + 4, wpx * 0.42 * k, 9 * k, 0, 0, Math.PI * 2); c.fill();
     }
   }
-  // полость рта между верхней и нижней «губой» — рисуется ПОД игрушкой, чтобы мех закрывал края; проявляется плавно
+  // полость рта между верхней и нижней «губой» — рисуется ПОД игрушкой, чтобы мех закрывал края; проявляется плавно, с глубиной и языком
   drawMouthInside() {
     if (!(this.toy.mouth && this.o > 0.003 && this.seamRowUp >= 0)) return;
     const c = this.bgx, nx = this.nx, up = this.seamRowUp * nx, lo = up + nx, p = this.pos;
@@ -385,13 +417,25 @@ class Puppet {
     for (let i = 0; i < nx; i++) { if (p[(lo + i) * 2 + 1] - p[(up + i) * 2 + 1] > 0.25) { if (a < 0) a = i; b = i; } }
     if (a < 0) return;
     a = Math.max(0, a - 1); b = Math.min(nx - 1, b + 1);
+    const T = [], B = []; let minY = 1e9, maxY = -1e9, gapMax = 0, gi = a;
+    for (let i = a; i <= b; i++) {
+      const ty = p[(up + i) * 2 + 1] - 1, by = p[(lo + i) * 2 + 1] + 1; T.push([p[(up + i) * 2], ty]); B.push([p[(lo + i) * 2], by]);
+      minY = Math.min(minY, ty); maxY = Math.max(maxY, by); if (by - ty > gapMax) { gapMax = by - ty; gi = i; }
+    }
     c.save(); c.globalAlpha = Math.min(1, this.o / 0.18);
-    c.beginPath(); for (let i = a; i <= b; i++) c.lineTo(p[(up + i) * 2], p[(up + i) * 2 + 1] - 1);
-    for (let i = b; i >= a; i--) c.lineTo(p[(lo + i) * 2], p[(lo + i) * 2 + 1] + 1);
-    c.closePath(); c.fillStyle = '#3a1212'; c.strokeStyle = '#3a1212'; c.lineWidth = 2; c.fill(); c.stroke();
+    const curve = (pts, first) => { if (first) c.moveTo(pts[0][0], pts[0][1]); else c.lineTo(pts[0][0], pts[0][1]); for (let k = 1; k < pts.length - 1; k++) c.quadraticCurveTo(pts[k][0], pts[k][1], (pts[k][0] + pts[k + 1][0]) / 2, (pts[k][1] + pts[k + 1][1]) / 2); c.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]); };
+    c.beginPath(); curve(T, true); curve(B.slice().reverse(), false); c.closePath();
+    const g = c.createLinearGradient(0, minY, 0, maxY); g.addColorStop(0, '#1a0407'); g.addColorStop(0.55, '#45101a'); g.addColorStop(1, '#6e1a24');
+    c.fillStyle = g; c.strokeStyle = '#1a0407'; c.lineWidth = 2; c.lineJoin = 'round'; c.fill(); c.stroke();
     c.clip();
-    const mi = Math.round((a + b) / 2), cx = p[(lo + mi) * 2], cy = p[(lo + mi) * 2 + 1], gap = p[(lo + mi) * 2 + 1] - p[(up + mi) * 2 + 1];
-    c.fillStyle = '#e0606a'; c.beginPath(); c.ellipse(cx, cy + gap * 0.1, (p[(lo + b) * 2] - p[(lo + a) * 2]) * 0.28, gap * 0.6, 0, 0, Math.PI * 2); c.fill();
+    const cx = p[(lo + gi) * 2], span = Math.abs(p[(lo + b) * 2] - p[(lo + a) * 2]), by = p[(lo + gi) * 2 + 1];
+    if (gapMax > 7) {                                    // язычок виден, когда рот достаточно открыт
+      const rx = Math.min(span * 0.3, gapMax * 0.95), ry = gapMax * 0.5, tg = c.createRadialGradient(cx, by, 1, cx, by, Math.max(rx, ry));
+      tg.addColorStop(0, '#f08a92'); tg.addColorStop(1, '#c4434f');
+      c.fillStyle = tg; c.beginPath(); c.ellipse(cx, by + ry * 0.15, rx, ry, 0, 0, Math.PI * 2); c.fill();
+    }
+    const sh = c.createLinearGradient(0, minY, 0, minY + Math.max(4, gapMax * 0.45)); sh.addColorStop(0, 'rgba(0,0,0,.6)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = sh; c.fillRect(p[(up + a) * 2] - 4, minY - 2, span + 8, Math.max(4, gapMax * 0.45) + 2);
     c.restore();
   }
 
@@ -422,9 +466,11 @@ class Puppet {
       c.fillStyle = '#7b5cff'; c.fillText(String(i + 1), x - 4, y - r * 1.5);
     });
     if (t.mouth) {
-      const x = this.R.x + t.mouth.x * this.Wp, y = this.R.y + t.mouth.y * this.Hp, w = (t.mouthW || 0.08) * this.Wp;
-      c.strokeStyle = '#e5484d'; c.beginPath(); c.moveTo(x - w, y); c.lineTo(x + w, y); c.stroke();
-      c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fillStyle = '#e5484d'; c.fill();
+      const X = q => this.R.x + q.x * this.Wp, Y = q => this.R.y + q.y * this.Hp, w = (t.mouthW || 0.08), S = t.mouthS || 0, G = t.mouthSag || 0;
+      const L = { x: t.mouth.x - w, y: t.mouth.y - S * w }, Rr = { x: t.mouth.x + w, y: t.mouth.y + S * w }, M = { x: t.mouth.x, y: t.mouth.y + G };
+      c.strokeStyle = '#e5484d'; c.beginPath(); c.moveTo(X(L), Y(L)); c.quadraticCurveTo(X(M), Y({ y: t.mouth.y + 2 * G }), X(Rr), Y(Rr)); c.stroke();
+      c.fillStyle = '#e5484d';
+      for (const q of (t.mouthPts ? [t.mouthPts.l, t.mouthPts.r, t.mouthPts.m].filter(Boolean) : [t.mouth])) { c.beginPath(); c.arc(X(q), Y(q), 5, 0, Math.PI * 2); c.fill(); }
     }
   }
 

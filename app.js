@@ -1,12 +1,12 @@
 'use strict';
-/* Оживайка — игрушки оживают и разговаривают. Всё хранится на устройстве. */
+/* My Toy — игрушки оживают и разговаривают. Всё хранится на устройстве. */
 
-const APP_NAME = 'Оживайка';          // название приложения — меняется здесь (и в index.html / manifest.webmanifest)
+const APP_NAME = 'My Toy';          // название приложения — меняется здесь (и в index.html / manifest.webmanifest)
 const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-US', name: 'English' }, sr: { code: 'sr-RS', name: 'Srpski' } };
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 const MAX_REC_MS = 12000;
 
-const VERSION = '2.1';
+const VERSION = '2.2';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
@@ -75,7 +75,7 @@ function defaultState() {
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.set('state', state), 150); }
 // fx — на сколько полутонов «игрушечный голос» выше записи; vname — выбранные голоса озвучки по языкам
 function newToy() {
-  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, mouthW: 0.08, cut: null, pitch: 1.6, rate: 1.0, fx: 5, vname: {}, phrases: [{ t: 'Привет!', lang: 'ru' }] };
+  return { id: uid(), name: '', photo: null, eyes: [], eyeR: 0.05, mouth: null, mouthW: 0.08, cut: null, pitch: 1.6, rate: 1.0, fx: 5, vname: {}, jaw: 1, mouthS: 0, mouthSag: 0, mouthPts: null, phrases: [{ t: 'Привет!', lang: 'ru' }] };
 }
 
 /* удержание кнопки (защита от случайных нажатий ребёнка) */
@@ -231,7 +231,7 @@ function showPlay(id) {
     speak(pool[i], toy, pp, () => { busy = false; clearTimeout(bt); bt = setTimeout(() => bubble.classList.remove('show'), 1200); });
   };
   // реакция мгновенная (прыжок и моргание), пока синтезатор речи раскачивается
-  stage.addEventListener('pointerdown', () => { pp.poke(); if (!busy) say(); });
+  stage.addEventListener('pointerdown', e => { pp.poke(); pp.look(e.clientX, e.clientY); if (!busy) say(); });
   setTimeout(() => { if (puppet === pp && !busy) { pp.poke(); say(); } }, 350);
 }
 
@@ -309,17 +309,17 @@ function renderShared(body) {
 
 /* РЕДАКТОР ИГРУШКИ */
 function showEditToy(toy, isNew) {
-  const st = { step: 0, mode: 'eyes', orig: null, mask: null, tol: 38, brush: 26, drawing: false, pending: false, token: 0 };
+  const st = { step: toy.mouth || toy.eyes.length >= 2 ? 5 : 0, mode: 'eyes', orig: null, mask: null, seeds: null, tol: 38, brush: 26, zoom: 4, drawing: false, pending: false, token: 0, cur: null, last: null, busy: false };
   if (toy.fx == null) toy.fx = 5; if (!toy.vname) toy.vname = {};
   const status = h('div', { class: 'hint' });
   const stage = h('div', { class: 'stage eyecv' });
   let preview = null;
-  const stepNames = ['Коснитесь ЛЕВОГО глаза', 'Коснитесь ПРАВОГО глаза', 'Коснитесь РТА — центра линии рта (или «Без рта»)'];
+  const stepNames = ['Коснитесь ЛЕВОГО глаза', 'Коснитесь ПРАВОГО глаза', 'Коснитесь ЛЕВОГО уголка рта', 'Коснитесь ПРАВОГО уголка рта', 'Коснитесь СЕРЕДИНЫ губ (если рот изогнут) или нажмите «Готово»'];
   const upStatus = () => {
     if (!toy.photo) { status.textContent = 'Сначала добавьте фото'; return; }
-    if (st.mode === 'erase') status.textContent = 'Проведите пальцем по тому, что нужно убрать (фон)';
-    else if (st.mode === 'restore') status.textContent = 'Проведите пальцем по тому, что нужно вернуть (часть игрушки)';
-    else status.textContent = st.step < 3 ? stepNames[st.step] : 'Готово. Нажмите «Проверить» — игрушка моргнёт и заговорит.';
+    if (st.mode === 'erase') status.textContent = 'Водите пальцем по фону, который нужно убрать. Над пальцем — лупа.';
+    else if (st.mode === 'restore') status.textContent = 'Водите пальцем по части игрушки, которую нужно вернуть. Над пальцем — лупа.';
+    else status.textContent = st.step < 5 ? stepNames[st.step] : 'Готово. Нажмите «Проверить». Чтобы поправить точку — удерживайте и перетащите (появится лупа).';
   };
   const curSource = () => st.mask ? maskToCanvas(st.orig, st.mask) : st.orig;
   const refresh = () => { if (puppet && st.orig) puppet.setSource(curSource()); };
@@ -337,50 +337,139 @@ function showEditToy(toy, isNew) {
     if (toy.cut) { const ci = await loadImg(toy.cut); if (token !== st.token) return; const c = document.createElement('canvas'); c.width = st.orig.width; c.height = st.orig.height; c.getContext('2d').drawImage(ci, 0, 0, c.width, c.height); st.mask = maskFromCanvas(c); }
     else st.mask = null;
     puppet = new Puppet(stage, toy, { edit: true, src: curSource() });
-    stage.style.touchAction = st.mode === 'eyes' ? 'manipulation' : 'none';
+    stage.style.touchAction = 'none';
     upStatus();
   }
   const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 
+  /* ---------- вырезание: автоматически, с подсказками кисти и вручную с лупой ---------- */
+  const imgData = () => { const w = st.orig.width, h2 = st.orig.height; const d = st.orig.getContext('2d').getImageData(0, 0, w, h2); return { width: w, height: h2, data: d.data }; };
+  const pushHist = () => { st.hist = st.hist || []; st.hist.push({ m: st.mask ? st.mask.slice() : null, s: st.seeds ? st.seeds.slice() : null }); if (st.hist.length > 8) st.hist.shift(); };
+  const undo = () => { const x = st.hist && st.hist.pop(); if (!x) return toast('Больше нечего отменять'); st.mask = x.m; st.seeds = x.s; refresh(); };
+  const withBusy = (msg, fn) => {
+    if (st.busy) return; st.busy = true; toast(msg);
+    setTimeout(() => { try { fn(); } catch (e) { toast('Не получилось вырезать — попробуйте кисть'); } st.busy = false; }, 60);
+  };
   const runAuto = () => {
     if (!st.orig) return toast('Сначала добавьте фото');
-    const w = st.orig.width, h2 = st.orig.height;
-    const m = autoCutMask(st.orig.getContext('2d').getImageData(0, 0, w, h2), st.tol);
-    let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 127) on++;
-    const frac = on / m.length;
-    st.mask = m; refresh();
-    if (frac < 0.06 || frac > 0.97) toast('Вырезалось плохо — подвигайте «Чувствительность» или используйте кисть');
+    withBusy('Вырезаю…', () => {
+      pushHist(); const m = Cutout.segment(imgData(), { sens: st.tol });
+      let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 127) on++;
+      const frac = on / m.length;
+      st.mask = m; st.seeds = null; refresh();
+      if (frac < 0.06 || frac > 0.97) toast('Вырезалось плохо — подвигайте «Чувствительность» или поправьте кистью');
+    });
+  };
+  // «Уточнить»: край подгоняется под реальную границу игрушки, а всё, что вы закрасили кистью, остаётся как закрашено
+  const runRefine = () => {
+    if (!st.orig) return toast('Сначала добавьте фото');
+    if (!st.seeds) return toast('Сначала проведите кистью «Вернуть» по игрушке и «Стереть» по фону — грубо, края не обязательны');
+    withBusy('Уточняю…', () => { pushHist(); st.mask = Cutout.segment(imgData(), { seeds: st.seeds, prior: st.mask, sens: st.tol }); refresh(); });
   };
 
-  // касания по сцене: глаза/рот или кисть
-  const pointerXY = e => puppet.toRel(e.clientX, e.clientY);
-  const paintAt = e => {
-    const p = pointerXY(e), w = st.orig.width, h2 = st.orig.height;
-    if (!st.mask) st.mask = new Uint8Array(w * h2).fill(255);
-    paintMask(st.mask, w, h2, p.x * w, p.y * h2, st.brush * (w / 700) * 0.5 + 3, st.mode === 'restore');
-    refreshSoon();
+  // лупа: увеличенный кусок фото над пальцем; красным закрашено то, что сейчас вырезано (убрано), белая линия — край
+  const LS = 150, loupe = h('canvas', { width: LS, height: LS, style: `position:fixed;z-index:60;width:${LS}px;height:${LS}px;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 16px rgba(0,0,0,.45);pointer-events:none;display:none;background:#fff` });
+  const showLoupe = (e, rel, brushR) => {
+    if (!st.orig || !puppet || !puppet.s) return;
+    const cx = e.clientX, cy = e.clientY, vw = window.innerWidth;
+    let lx = cx - LS / 2, ly = cy - LS - 46;
+    if (ly < 6) { ly = Math.max(6, cy - LS / 2); lx = cx < vw / 2 ? cx + 50 : cx - LS - 50; }
+    lx = Math.max(4, Math.min(vw - LS - 4, lx));
+    loupe.style.left = lx + 'px'; loupe.style.top = ly + 'px'; loupe.style.display = 'block';
+    const g = loupe.getContext('2d'), w = st.orig.width, h2 = st.orig.height, side = LS / (st.zoom * puppet.s);
+    const sx = rel.x * w - side / 2, sy = rel.y * h2 - side / 2;
+    g.fillStyle = '#ddd'; g.fillRect(0, 0, LS, LS);
+    g.imageSmoothingEnabled = true; g.drawImage(st.orig, sx, sy, side, side, 0, 0, LS, LS);
+    if (st.mask) {
+      const im = g.getImageData(0, 0, LS, LS), d = im.data, k = side / LS, M = st.mask;
+      const at = (px, py) => { const X = Math.floor(sx + px * k), Y = Math.floor(sy + py * k); return X < 0 || Y < 0 || X >= w || Y >= h2 ? 0 : M[Y * w + X] > 127 ? 1 : 0; };
+      for (let py = 0; py < LS; py++) for (let px = 0; px < LS; px++) {
+        const v = at(px, py), i = (py * LS + px) * 4;
+        if (!v) { d[i] = d[i] * 0.45 + 255 * 0.55; d[i + 1] = d[i + 1] * 0.45 + 60 * 0.55; d[i + 2] = d[i + 2] * 0.45 + 80 * 0.55; }
+        if (v !== at(px + 2, py) || v !== at(px, py + 2)) { d[i] = d[i + 1] = d[i + 2] = 255; }
+      }
+      g.putImageData(im, 0, 0);
+    }
+    g.lineWidth = 1.5; g.strokeStyle = 'rgba(0,0,0,.75)';
+    if (brushR) { g.beginPath(); g.arc(LS / 2, LS / 2, Math.max(3, brushR * puppet.s * st.zoom), 0, Math.PI * 2); g.stroke(); }
+    g.beginPath(); g.moveTo(LS / 2 - 7, LS / 2); g.lineTo(LS / 2 + 7, LS / 2); g.moveTo(LS / 2, LS / 2 - 7); g.lineTo(LS / 2, LS / 2 + 7); g.stroke();
   };
-  stage.addEventListener('pointerdown', e => {
-    if (!puppet || !puppet.ready) return;
-    if (st.mode === 'erase' || st.mode === 'restore') { st.drawing = true; stage.setPointerCapture(e.pointerId); paintAt(e); return; }
-    const p = pointerXY(e);
+  const hideLoupe = () => { loupe.style.display = 'none'; };
+
+  const pointerXY = e => puppet.toRel(e.clientX, e.clientY);
+  const brushR = () => st.brush * (st.orig.width / 700) * 0.5 + 3;     // радиус кисти в пикселях фото
+  const paintSeed = (cx, cy, r, val) => {
+    const w = st.orig.width, h2 = st.orig.height; if (!st.seeds) st.seeds = new Uint8Array(w * h2);
+    const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(w - 1, Math.ceil(cx + r)), y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(h2 - 1, Math.ceil(cy + r));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) st.seeds[y * w + x] = val;
+  };
+  const dabAt = p => {
+    const w = st.orig.width, h2 = st.orig.height, r = brushR(), restore = st.mode === 'restore';
+    if (!st.mask) st.mask = new Uint8Array(w * h2).fill(255);
+    paintMask(st.mask, w, h2, p.x * w, p.y * h2, r, restore); paintSeed(p.x * w, p.y * h2, r * 0.6, restore ? 1 : 2);
+  };
+  const paintTo = e => {                                              // мазок с заполнением промежутков между событиями
+    const p = pointerXY(e), w = st.orig.width, h2 = st.orig.height, last = st.lastP;
+    if (last) { const dist = Math.hypot((p.x - last.x) * w, (p.y - last.y) * h2), n = Math.max(1, Math.ceil(dist / (brushR() * 0.4))); for (let i = 1; i <= n; i++) dabAt({ x: last.x + (p.x - last.x) * i / n, y: last.y + (p.y - last.y) * i / n }); }
+    else dabAt(p);
+    st.lastP = p; refreshSoon(); showLoupe(e, p, brushR());
+  };
+
+  // точки: глаза и уголки рта
+  const mouthFromPts = () => {
+    const P = toy.mouthPts; if (!P || !P.l || !P.r) return;
+    let l = P.l, r = P.r; if (l.x > r.x) { const t = l; l = r; r = t; P.l = l; P.r = r; }
+    const dx = Math.max(0.02, r.x - l.x), S = (r.y - l.y) / dx;
+    toy.mouth = { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 }; toy.mouthW = dx / 2; toy.mouthS = S;
+    toy.mouthSag = P.m ? Math.max(-0.05, Math.min(0.08, P.m.y - (l.y + (P.m.x - l.x) * S))) : 0;
+    mouthIn && (mouthIn.value = toy.mouthW);
+  };
+  const ptsOf = () => {
+    const out = [];
+    toy.eyes.forEach((q, i) => out.push({ k: 'e' + i, q }));
+    if (toy.mouth) { if (!toy.mouthPts) { const w = toy.mouthW || 0.08; toy.mouthPts = { l: { x: toy.mouth.x - w, y: toy.mouth.y }, r: { x: toy.mouth.x + w, y: toy.mouth.y }, m: null }; }
+      out.push({ k: 'l', q: toy.mouthPts.l }, { k: 'r', q: toy.mouthPts.r }); if (toy.mouthPts.m) out.push({ k: 'm', q: toy.mouthPts.m }); }
+    return out;
+  };
+  const setPt = (k, p) => {
+    if (k[0] === 'e') toy.eyes[+k[1]] = p; else { toy.mouthPts = toy.mouthPts || {}; toy.mouthPts[k] = p; mouthFromPts(); }
+    rig();
+  };
+  const commitStep = p => {
     if (st.step === 0) { toy.eyes = [p]; st.step = 1; }
     else if (st.step === 1) { toy.eyes[1] = p; st.step = 2; }
-    else if (st.step === 2) { toy.mouth = p; st.step = 3; }
-    else {
-      const pts = [...toy.eyes.map((q, i) => ({ k: 'e' + i, q })), ...(toy.mouth ? [{ k: 'm', q: toy.mouth }] : [])];
-      if (pts.length) { pts.sort((a, b) => Math.hypot(a.q.x - p.x, a.q.y - p.y) - Math.hypot(b.q.x - p.x, b.q.y - p.y)); const n = pts[0]; if (n.k === 'm') toy.mouth = p; else toy.eyes[+n.k.slice(1)] = p; }
-    }
+    else if (st.step === 2) { toy.mouthPts = { l: p, r: null, m: null }; toy.mouth = null; st.step = 3; }
+    else if (st.step === 3) { toy.mouthPts.r = p; mouthFromPts(); st.step = 4; }
+    else if (st.step === 4) { toy.mouthPts.m = p; mouthFromPts(); st.step = 5; }
     rig(); upStatus();
+  };
+  stage.addEventListener('pointerdown', e => {
+    if (!puppet || !puppet.ready || !st.orig) return;
+    stage.setPointerCapture(e.pointerId);
+    const p = pointerXY(e);
+    if (st.mode === 'erase' || st.mode === 'restore') { pushHist(); st.drawing = true; st.lastP = null; paintTo(e); return; }
+    if (st.step < 5) { st.drag = { place: true, p }; showLoupe(e, p, 0); return; }
+    const pts = ptsOf(); if (!pts.length) return;
+    pts.sort((a, b) => Math.hypot(a.q.x - p.x, a.q.y - p.y) - Math.hypot(b.q.x - p.x, b.q.y - p.y));
+    st.drag = { k: pts[0].k, p }; setPt(pts[0].k, p); showLoupe(e, p, 0);
   });
-  stage.addEventListener('pointermove', e => { if (st.drawing) paintAt(e); });
-  ['pointerup', 'pointercancel'].forEach(ev => stage.addEventListener(ev, () => { st.drawing = false; }));
+  stage.addEventListener('pointermove', e => {
+    if (!puppet || !st.orig) return;
+    if (st.drawing) { paintTo(e); return; }
+    if (st.drag) { const p = pointerXY(e); st.drag.p = p; if (st.drag.k) setPt(st.drag.k, p); showLoupe(e, p, 0); }
+  });
+  const endPtr = () => {
+    if (st.drawing) { st.drawing = false; st.lastP = null; refresh(); }
+    if (st.drag) { const d = st.drag; st.drag = null; if (d.place) commitStep(d.p); else upStatus(); }
+    hideLoupe();
+  };
+  ['pointerup', 'pointercancel'].forEach(ev => stage.addEventListener(ev, endPtr));
 
   const nameIn = h('input', { type: 'text', value: toy.name, placeholder: 'Например: Мишка Топтыжка', oninput: e => { toy.name = e.target.value; } });
   const onFile = async e => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     try {
-      toy.photo = await fileToPhoto(f); toy.cut = null; toy.eyes = []; toy.mouth = null; st.step = 0; st.mode = 'eyes'; setMode('eyes');
+      toy.photo = await fileToPhoto(f); toy.cut = null; toy.eyes = []; toy.mouth = null; toy.mouthPts = null; toy.mouthS = 0; toy.mouthSag = 0; st.step = 0; st.mode = 'eyes'; st.seeds = null; st.hist = []; setMode('eyes');
       await openScene(); runAuto();
     } catch (err) { toast('Не удалось открыть фото'); }
   };
@@ -389,16 +478,18 @@ function showEditToy(toy, isNew) {
 
   const modeBtns = {};
   function setMode(m) {
-    st.mode = m; stage.style.touchAction = m === 'eyes' ? 'manipulation' : 'none';
+    st.mode = m; stage.style.touchAction = 'none';
     Object.entries(modeBtns).forEach(([k, b]) => { b.className = 'btn sm' + (k === m ? '' : ' alt'); });
     upStatus();
   }
   const mkMode = (k, label) => (modeBtns[k] = h('button', { class: 'btn sm' + (k === st.mode ? '' : ' alt'), onclick: () => setMode(k) }, label));
 
   const tolIn = h('input', { type: 'range', min: 10, max: 100, step: 2, value: st.tol, onchange: e => { st.tol = +e.target.value; runAuto(); } });
-  const brushIn = h('input', { type: 'range', min: 10, max: 80, step: 2, value: st.brush, oninput: e => { st.brush = +e.target.value; } });
+  const brushIn = h('input', { type: 'range', min: 6, max: 80, step: 2, value: st.brush, oninput: e => { st.brush = +e.target.value; } });
+  const zoomIn = h('input', { type: 'range', min: 2, max: 8, step: 1, value: st.zoom, oninput: e => { st.zoom = +e.target.value; } });
+  const jawIn = h('input', { type: 'range', min: 0.5, max: 1.7, step: 0.05, value: toy.jaw == null ? 1 : toy.jaw, oninput: e => { toy.jaw = +e.target.value; } });
   const sizeIn = h('input', { type: 'range', min: 0.02, max: 0.12, step: 0.005, value: toy.eyeR, oninput: e => { toy.eyeR = +e.target.value; rig(); } });
-  const mouthIn = h('input', { type: 'range', min: 0.03, max: 0.2, step: 0.005, value: toy.mouthW, oninput: e => { toy.mouthW = +e.target.value; rig(); } });
+  const mouthIn = h('input', { type: 'range', min: 0.03, max: 0.2, step: 0.005, value: toy.mouthW, oninput: e => { toy.mouthW = +e.target.value; if (toy.mouthPts && toy.mouth) { const w = toy.mouthW, S = toy.mouthS || 0; toy.mouthPts.l = { x: toy.mouth.x - w, y: toy.mouth.y - S * w }; toy.mouthPts.r = { x: toy.mouth.x + w, y: toy.mouth.y + S * w }; } rig(); } });
   const pitchIn = h('input', { type: 'range', min: 0.5, max: 2, step: 0.05, value: toy.pitch, oninput: e => { toy.pitch = +e.target.value; } });
   const rateIn = h('input', { type: 'range', min: 0.6, max: 1.4, step: 0.05, value: toy.rate, oninput: e => { toy.rate = +e.target.value; } });
   const fxVal = h('b', {}, '');
@@ -445,22 +536,28 @@ function showEditToy(toy, isNew) {
         h('div', { class: 'hint' }, 'Лучше всего: игрушка крупно, лицом к камере, на однотонном фоне (простыня, стена).')),
       h('div', { class: 'card sticky' },
         status, stage,
-        h('div', { class: 'row wrap', style: 'margin-top:8px' }, mkMode('eyes', '👆 Глаза и рот'), mkMode('erase', '🧽 Стереть'), mkMode('restore', '✏ Вернуть'), h('button', { class: 'btn ok sm', onclick: test }, '▶ Проверить'))),
+        h('div', { class: 'row wrap', style: 'margin-top:8px' }, mkMode('eyes', '👆 Глаза и рот'), mkMode('erase', '🧽 Стереть'), mkMode('restore', '✏ Вернуть'), h('button', { class: 'btn alt sm', onclick: undo }, '↩ Отмена'), h('button', { class: 'btn ok sm', onclick: test }, '▶ Проверить'))),
       h('div', { class: 'card' },
         h('b', {}, 'Вырезание фона'),
         h('div', { class: 'hint' }, 'Игрушка отделяется от фона, и двигается уже сама игрушка, а не вся фотография.'),
         h('div', { class: 'row wrap' },
           h('button', { class: 'btn sm', onclick: runAuto }, '✂ Вырезать автоматически'),
-          h('button', { class: 'btn alt sm', onclick: () => { st.mask = null; refresh(); toast('Фон возвращён'); } }, 'Без вырезания')),
+          h('button', { class: 'btn alt sm', onclick: () => { pushHist(); st.mask = null; st.seeds = null; refresh(); toast('Фон возвращён'); } }, 'Без вырезания')),
         h('label', { class: 'f' }, 'Чувствительность (выше — убирает больше фона)'), tolIn,
-        h('label', { class: 'f' }, 'Размер кисти'), brushIn),
+        h('div', { class: 'hint', style: 'margin-top:10px' }, 'Вручную: выберите «🧽 Стереть» или «✏ Вернуть» над фото и ведите пальцем — над пальцем появится лупа. Если лень доводить края: проведите грубо кистью «Вернуть» по игрушке и «Стереть» по фону, затем нажмите «Уточнить» — край подгонится сам, а закрашенное останется.'),
+        h('div', { class: 'row wrap' }, h('button', { class: 'btn sm', onclick: runRefine }, '✨ Уточнить по мазкам')),
+        h('label', { class: 'f' }, 'Размер кисти'), brushIn,
+        h('label', { class: 'f' }, 'Увеличение лупы (×)'), zoomIn),
       h('div', { class: 'card' },
         h('b', {}, 'Глаза и рот'),
         h('div', { class: 'row wrap', style: 'margin-top:6px' },
-          h('button', { class: 'btn alt sm', onclick: () => { toy.eyes = []; toy.mouth = null; st.step = 0; setMode('eyes'); rig(); } }, 'Заново'),
-          h('button', { class: 'btn alt sm', onclick: () => { toy.mouth = null; if (st.step === 2) st.step = 3; rig(); upStatus(); } }, 'Без рта')),
+          h('button', { class: 'btn alt sm', onclick: () => { toy.eyes = []; toy.mouth = null; toy.mouthPts = null; toy.mouthS = 0; toy.mouthSag = 0; st.step = 0; setMode('eyes'); rig(); } }, 'Заново'),
+          h('button', { class: 'btn alt sm', onclick: () => { toy.mouth = null; toy.mouthPts = null; toy.mouthS = 0; toy.mouthSag = 0; if (st.step >= 2 && st.step < 5) st.step = 5; rig(); upStatus(); } }, 'Без рта'),
+          h('button', { class: 'btn alt sm', onclick: () => { if (st.step === 4) { st.step = 5; upStatus(); rig(); } } }, 'Готово')),
+        h('div', { class: 'hint' }, 'Глаза — по центру зрачка; рот — левый и правый уголки, затем середина губ (чтобы улыбка или наклон повторили линию на фото).'),
         h('label', { class: 'f' }, 'Размер глаз'), sizeIn,
-        h('label', { class: 'f' }, 'Ширина рта (красная линия)'), mouthIn),
+        h('label', { class: 'f' }, 'Ширина рта (красная линия)'), mouthIn,
+        h('label', { class: 'f' }, 'Раскрытие рта при речи'), jawIn),
       h('div', { class: 'card' },
         h('b', {}, 'Голос игрушки'),
         h('div', { class: 'hint' }, 'Если к фразе записан живой голос (🎙), игрушка говорит им, а рот двигается по настоящему звуку. Иначе фразу озвучивает синтезатор.'),
@@ -472,7 +569,7 @@ function showEditToy(toy, isNew) {
         h('label', { class: 'f' }, 'Скорость речи'), rateIn),
       h('div', { class: 'card' }, h('b', {}, 'Свои фразы игрушки'), h('div', { class: 'hint' }, 'Язык фразы выбирается справа: RU, EN или SR. 🎙 — записать свой голос (до 12 секунд), ▶ — прослушать.'), ed),
       saveBtn));
-  mount(view); openScene(); upStatus();
+  view.append(loupe); mount(view); openScene(); upStatus();
 }
 
 /* ГОЛОС */
@@ -507,7 +604,7 @@ function renderBackup(body) {
     h('div', { class: 'card' }, h('b', {}, 'Сохранить копию'), h('div', { class: 'hint' }, 'Один файл со всеми игрушками, фото, записями голоса и фразами. Храните его в надёжном месте.'),
       h('button', { class: 'btn', onclick: () => {
         const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
-        const a = h('a', { href: URL.createObjectURL(blob), download: `ozhivayka-${new Date().toISOString().slice(0, 10)}.json` }); document.body.append(a); a.click(); a.remove();
+        const a = h('a', { href: URL.createObjectURL(blob), download: `mytoy-${new Date().toISOString().slice(0, 10)}.json` }); document.body.append(a); a.click(); a.remove();
       } }, '⬇ Скачать копию')),
     h('div', { class: 'card' }, h('b', {}, 'Восстановить из копии'), h('div', { class: 'hint' }, 'Текущие данные будут заменены.'),
       h('input', { type: 'file', accept: '.json,application/json', onchange: async e => {
