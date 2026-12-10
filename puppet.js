@@ -119,6 +119,8 @@ class Puppet {
     this.o = 0; this.w = 0; this.rd = 0;                 // сглаженная форма рта: раскрытие, растяжение (и/э), округление (у/о)
     this.tg = { o: 0, w: 0, r: 0 }; this.extT = -1e9;   // целевая форма (её задаёт озвучка через drive)
     this.en = 0; this.prevTo = 0; this.lastOn = 0;
+    this.opt = opts;                                       // game: масштаб/пол/без сцены для мини-игр
+    this.xf = { x: 0, y: 0, s: 1, r: 0, flip: false }; this.tw = null; this.spinT = -1; this.floppy = null; this.asleep = false; this.lastStep = 0;
     this.gx = 0; this.gy = 0; this.gtx = 0; this.gty = 0; this.nextGaze = performance.now() + 1500; this.lookUntil = 0;   // направление взгляда
     this._rs = () => this.resize();
     window.addEventListener('resize', this._rs);
@@ -253,8 +255,8 @@ class Puppet {
       this.R = { x: (cw - iw * this.s) / 2, y: (ch - ih * this.s) / 2 }; this.floorY = null;
     } else {
       const bw = (bb.x1 - bb.x0), bh = (bb.y1 - bb.y0);
-      this.s = Math.min(cw * 0.86 / (iw * bw), ch * 0.6 / (ih * bh));
-      this.floorY = ch * 0.8;
+      this.s = Math.min(cw * 0.86 / (iw * bw), ch * 0.6 / (ih * bh)) * (this.opt.scale || 1);
+      this.floorY = ch * (this.opt.floor || 0.8);
       this.R = { x: cw / 2 - (bb.x0 + bb.x1) / 2 * iw * this.s, y: this.floorY - bb.y1 * ih * this.s };
     }
     this.Wp = iw * this.s; this.Hp = ih * this.s;
@@ -315,6 +317,17 @@ class Puppet {
       }
     }
     this.nod = this.o * 0.012;
+    // перемещение с «шагами»-подпрыгиваниями, кружение, падение, сон
+    if (this.tw) {
+      const q = Math.min(1, (now - this.tw.t0) / this.tw.ms), e = q * q * (3 - 2 * q), xf = this.xf;
+      xf.x = this.tw.x0 + (this.tw.x1 - this.tw.x0) * e; xf.y = this.tw.y0 + (this.tw.y1 - this.tw.y0) * e;
+      if (Math.abs(this.tw.x1 - this.tw.x0) > 0.01) xf.flip = this.tw.x1 < this.tw.x0;
+      if (q < 1 && this.hop === 0 && t - this.lastStep > 0.26) { this.hopV = 0.42; this.sqV -= 0.35; this.lastStep = t; }
+      if (q >= 1) { const cb = this.tw.done; this.tw = null; cb && cb(); }
+    }
+    if (this.spinT >= 0) { const q = (now - this.spinT) / 700; if (q >= 1) { this.spinT = -1; this.xf.r = 0; } else this.xf.r = Math.PI * 2 * (q * q * (3 - 2 * q)); }
+    if (this.floppy) { const q = (now - this.floppy.t0) / 1100; if (q >= 1) { this.floppy = null; this.xf.r = 0; } else this.xf.r = this.floppy.dir * 1.35 * Math.sin(Math.min(1, q * 1.15) * Math.PI) * (1 - 0.15 * q); }
+    if (this.asleep) { this.blink = 0.96; this.nextBlink = now + 1000; this.sqV += (0.0 - this.sqV) * 0.1; }
     // взгляд: иногда оглядывается, а если ребёнок коснулся экрана — смотрит туда
     if (now > this.lookUntil && now > this.nextGaze) {
       if (Math.random() < 0.45) { this.gtx = 0; this.gty = 0; } else { this.gtx = (Math.random() - 0.5) * 1.5; this.gty = (Math.random() - 0.5) * 0.8; }
@@ -322,6 +335,18 @@ class Puppet {
     }
     if (this.lookUntil && now > this.lookUntil) { this.lookUntil = 0; this.gtx = 0; this.gty = 0; }
     this.gx += (this.gtx - this.gx) * (1 - Math.exp(-dt * 13)); this.gy += (this.gty - this.gy) * (1 - Math.exp(-dt * 13));
+  }
+  goto(fx, fy, ms, done) { const xf = this.xf; this.tw = { x0: xf.x, y0: xf.y, x1: fx, y1: fy, t0: performance.now(), ms: Math.max(80, ms || 600), done }; }   // fx, fy — смещение в долях сцены
+  spin() { this.spinT = performance.now(); }
+  flop() { this.floppy = { t0: performance.now(), dir: Math.random() < 0.5 ? -1 : 1 }; }
+  sleep(on) { this.asleep = !!on; if (!on) { this.nextBlink = performance.now() + 800; } }
+  setScale(s) { this.xf.s = s; }
+  // точка на игрушке (в долях картинки) → координаты на сцене в пикселях (без учёта сжатий и дыхания)
+  uvToScreen(u, v) {
+    const bb = this.bb, W = this.Wp, H = this.Hp, xf = this.xf, pvx = this.R.x + (bb.x0 + bb.x1) / 2 * W, pvy = this.R.y + bb.y1 * H;
+    let dx = this.R.x + u * W - pvx, dy = this.R.y + v * H - pvy; if (xf.flip) dx = -dx;
+    dx *= xf.s; dy *= xf.s; const c = Math.cos(xf.r), sn = Math.sin(xf.r);
+    return { x: pvx + xf.x * this.cw + dx * c - dy * sn, y: pvy + xf.y * this.ch - this.hop * this.Hp * xf.s + dx * sn + dy * c };
   }
   look(clientX, clientY) {         // игрушка смотрит на точку экрана
     const eyes = this.toy.eyes || []; if (!eyes.length || !this.R) return;
@@ -342,6 +367,7 @@ class Puppet {
     const kBlink = 1 - 0.92 * eff;
     const browUp = this.en * 0.011;
     const W = this.Wp, H = this.Hp, ox = this.R.x, oy = this.R.y;
+    const xf = this.xf, xfOn = xf.s !== 1 || xf.r !== 0 || xf.x !== 0 || xf.y !== 0 || xf.flip, xc = Math.cos(xf.r), xs = Math.sin(xf.r), pvx = ox + bx * W, pvy = oy + by * H;
     for (let j = 0; j < R.length; j++) {
       const row = R[j], v0 = row.v;
       for (let i = 0; i < nx; i++) {
@@ -389,7 +415,9 @@ class Puppet {
         u += (this.lean * 1.0) * w * w * hb;
         v += this.nod * w * w;
         v -= this.hop;
-        const k = (j * nx + i) * 2; pos[k] = ox + u * W; pos[k + 1] = oy + v * H;
+        const k = (j * nx + i) * 2; let X = ox + u * W, Y = oy + v * H;
+        if (xfOn) { let dx = X - pvx, dy = Y - pvy; if (xf.flip) dx = -dx; dx *= xf.s; dy *= xf.s; X = pvx + xf.x * this.cw + dx * xc - dy * xs; Y = pvy + xf.y * this.ch + dx * xs + dy * xc; }
+        pos[k] = X; pos[k + 1] = Y;
       }
     }
   }
@@ -399,6 +427,10 @@ class Puppet {
     const c = this.bgx, dpr = this.dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.cw, this.ch);
     if (this.edit) {   // шахматка: видно прозрачность вырезанного
       const s = 14; for (let y = 0; y < this.ch; y += s) for (let x = 0; x < this.cw; x += s) { c.fillStyle = ((x / s + y / s) & 1) ? '#e9e9e9' : '#f8f8f8'; c.fillRect(x, y, s, s); }
+    } else if (this.opt.bare) {
+      const bb = this.bb, wpx = (bb.x1 - bb.x0) * this.Wp * this.xf.s, k = Math.max(0.4, 1 - this.hop * 2.4);
+      c.fillStyle = `rgba(30,40,60,${0.22 * k})`; c.beginPath();
+      c.ellipse(this.R.x + (bb.x0 + bb.x1) / 2 * this.Wp + this.xf.x * this.cw, this.floorY + 4 + this.xf.y * this.ch, wpx * 0.42 * k, 9 * k * this.xf.s, 0, 0, Math.PI * 2); c.fill();
     } else {
       const fy = this.floorY, g = c.createLinearGradient(0, fy - 40, 0, this.ch);
       g.addColorStop(0, '#9be0a0'); g.addColorStop(1, '#6fc27a');

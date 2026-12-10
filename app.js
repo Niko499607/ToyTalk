@@ -6,11 +6,11 @@ const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-U
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 const MAX_REC_MS = 12000;
 
-const VERSION = '2.2';
+const VERSION = '2.3';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
-  { id: 'games', icon: '🎮', label: 'Игры', ready: false },
+  { id: 'games', icon: '🎮', label: 'Игры', ready: true },
   { id: 'dance', icon: '💃', label: 'Танцы', ready: false },
   { id: 'settings', icon: '⚙️', label: 'Настройки', ready: true, parent: true },
   { id: 'about', icon: 'ℹ️', label: 'О приложении', ready: true, parent: true }
@@ -189,7 +189,8 @@ function showHome() {
   const gear = h('button', { class: 'gear', 'aria-label': 'Для родителей' }, '⚙️');
   bindHold(gear, () => showParent('toys'));
   const menuBtn = h('button', { class: 'gear', 'aria-label': 'Меню', onclick: openMenu }, '☰');
-  mount(h('div', { class: 'view' }, h('div', { class: 'home-top' }, menuBtn, gear), grid));
+  const gamesBtn = h('button', { class: 'gear', 'aria-label': 'Игры', onclick: () => Games.showGames() }, '🎮');
+  mount(h('div', { class: 'view' }, h('div', { class: 'home-top' }, menuBtn, gamesBtn, gear), grid));
 }
 
 /* МЕНЮ (слева сверху) */
@@ -199,7 +200,7 @@ function openMenu() {
     const b = h('button', { class: 'mi' + (f.ready ? '' : ' soon') },
       h('span', { class: 'mi-ic' }, f.icon), h('span', { class: 'mi-t' }, f.label),
       f.parent ? h('span', { class: 'mi-tag' }, '🔒 удерживать') : (f.ready ? null : h('span', { class: 'mi-tag' }, 'скоро')));
-    const go = () => { close(); if (f.id === 'settings') showParent('toys'); else if (f.id === 'about') showParent('about'); else if (f.id === 'toys') showHome(); };
+    const go = () => { close(); if (f.id === 'settings') showParent('toys'); else if (f.id === 'about') showParent('about'); else if (f.id === 'toys') showHome(); else if (f.id === 'games') Games.showGames(); };
     if (f.parent) bindHold(b, go);
     else if (f.ready) b.addEventListener('click', go);
     else b.addEventListener('click', () => toast('Скоро! ✨'));
