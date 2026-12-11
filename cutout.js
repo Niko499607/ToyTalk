@@ -180,6 +180,6 @@ const Cutout = (() => {
     if (seeds) for (let i = 0; i < n; i++) { if (seeds[i] === 1 && out[i] < 255 && keep[i]) { /* внутри мазка — полностью видно */ const x = i % w, y = (i / w) | 0; let inner = true; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && seeds[yy * w + xx] !== 1) inner = false; } if (inner) out[i] = 255; } if (seeds[i] === 2) out[i] = 0; }
     return out;
   }
-  return { segment, toLab };
+  return { segment, toLab, finish };
 })();
 if (typeof module !== 'undefined') module.exports = Cutout;

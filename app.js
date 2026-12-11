@@ -6,7 +6,7 @@ const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-U
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 const MAX_REC_MS = 12000;
 
-const VERSION = '2.3';
+const VERSION = '2.4';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
@@ -310,7 +310,7 @@ function renderShared(body) {
 
 /* РЕДАКТОР ИГРУШКИ */
 function showEditToy(toy, isNew) {
-  const st = { step: toy.mouth || toy.eyes.length >= 2 ? 5 : 0, mode: 'eyes', orig: null, mask: null, seeds: null, tol: 38, brush: 26, zoom: 4, drawing: false, pending: false, token: 0, cur: null, last: null, busy: false };
+  const st = { step: toy.mouth || toy.eyes.length >= 2 ? 5 : 0, mode: 'eyes', orig: null, mask: null, seeds: null, tol: 38, brush: 26, zoom: 4, smart: true, netCache: null, drawing: false, pending: false, token: 0, cur: null, last: null, busy: false };
   if (toy.fx == null) toy.fx = 5; if (!toy.vname) toy.vname = {};
   const status = h('div', { class: 'hint' });
   const stage = h('div', { class: 'stage eyecv' });
@@ -351,15 +351,24 @@ function showEditToy(toy, isNew) {
     if (st.busy) return; st.busy = true; toast(msg);
     setTimeout(() => { try { fn(); } catch (e) { toast('Не получилось вырезать — попробуйте кисть'); } st.busy = false; }, 60);
   };
-  const runAuto = () => {
+  const runAuto = async () => {
     if (!st.orig) return toast('Сначала добавьте фото');
-    withBusy('Вырезаю…', () => {
-      pushHist(); const m = Cutout.segment(imgData(), { sens: st.tol });
+    if (st.busy) return; st.busy = true; toast('Ищу игрушку на фото…');
+    try {
+      pushHist(); let m = null, via = 'net';
+      try { const r = await AutoCut.run(st.orig, { sens: st.tol, onProgress: p => toast('Ищу игрушку… ' + Math.round(p * 100) + '%') }); if (r) { m = r.mask; st.netCache = r.cache; } } catch (e) { console.warn(e); }
+      if (!m) { via = 'old'; st.netCache = null; toast('Вырезаю…'); await new Promise(r => setTimeout(r, 60)); m = Cutout.segment(imgData(), { sens: st.tol }); }
       let on = 0; for (let i = 0; i < m.length; i++) if (m[i] > 127) on++;
       const frac = on / m.length;
       st.mask = m; st.seeds = null; refresh();
       if (frac < 0.06 || frac > 0.97) toast('Вырезалось плохо — подвигайте «Чувствительность» или поправьте кистью');
-    });
+      else toast(via === 'net' ? 'Готово ✓ Если край не идеален — поправьте кистью' : 'Готово (упрощённый способ). Край можно поправить кистью');
+    } catch (e) { toast('Не получилось вырезать — попробуйте кисть'); }
+    st.busy = false;
+  };
+  // ползунок «Чувствительность»: если нейросеть уже отработала, просто пересчитываем порог (мгновенно, без повторного поиска)
+  const sensChanged = () => {
+    if (st.netCache && st.orig) { pushHist(); st.mask = AutoCut.rethreshold(st.netCache, st.tol); st.seeds = null; refresh(); } else runAuto();
   };
   // «Уточнить»: край подгоняется под реальную границу игрушки, а всё, что вы закрасили кистью, остаётся как закрашено
   const runRefine = () => {
@@ -404,16 +413,33 @@ function showEditToy(toy, isNew) {
     const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(w - 1, Math.ceil(cx + r)), y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(h2 - 1, Math.ceil(cy + r));
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) st.seeds[y * w + x] = val;
   };
+  const ensureLab = () => { if (st.lab && st.labFor === st.orig) return st.lab; const w = st.orig.width, h2 = st.orig.height; st.lab = Cutout.toLab(st.orig.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h2).data, w * h2); st.labFor = st.orig; return st.lab; };
+  // умная кисть: меняет только то, что по цвету похоже на место под центром мазка — на соседний цвет не заходит
+  const paintSmart = (cx, cy, r, restore) => {
+    const w = st.orig.width, h2 = st.orig.height, lab = ensureLab(), ix = Math.max(1, Math.min(w - 2, Math.round(cx))), iy = Math.max(1, Math.min(h2 - 2, Math.round(cy)));
+    let c0 = [0, 0, 0]; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const j = ((iy + dy) * w + ix + dx) * 3; c0[0] += lab[j] / 9; c0[1] += lab[j + 1] / 9; c0[2] += lab[j + 2] / 9; }
+    const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(w - 1, Math.ceil(cx + r)), y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(h2 - 1, Math.ceil(cy + r)), TOL = 22 * 22, seedR = r * 0.6;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const dd = Math.hypot(x - cx, y - cy); if (dd > r) continue;
+      const i = y * w + x, j = i * 3, a = lab[j] - c0[0], b = lab[j + 1] - c0[1], c = lab[j + 2] - c0[2];
+      if (dd > r * 0.3 && a * a + b * b + c * c > TOL) continue;
+      const k = dd <= r * 0.6 ? 0 : (dd - r * 0.6) / (r * 0.4), kk = k * k * (3 - 2 * k);
+      if (restore) st.mask[i] = Math.max(st.mask[i], Math.round(255 * (1 - kk))); else st.mask[i] = Math.min(st.mask[i], Math.round(255 * kk));
+      if (dd <= seedR) st.seeds[i] = restore ? 1 : 2;
+    }
+  };
   const dabAt = p => {
     const w = st.orig.width, h2 = st.orig.height, r = brushR(), restore = st.mode === 'restore';
     if (!st.mask) st.mask = new Uint8Array(w * h2).fill(255);
-    paintMask(st.mask, w, h2, p.x * w, p.y * h2, r, restore); paintSeed(p.x * w, p.y * h2, r * 0.6, restore ? 1 : 2);
+    if (st.smart) { if (!st.seeds) st.seeds = new Uint8Array(w * h2); paintSmart(p.x * w, p.y * h2, r, restore); }
+    else { paintMask(st.mask, w, h2, p.x * w, p.y * h2, r, restore); paintSeed(p.x * w, p.y * h2, r * 0.6, restore ? 1 : 2); }
   };
   const paintTo = e => {                                              // мазок с заполнением промежутков между событиями
-    const p = pointerXY(e), w = st.orig.width, h2 = st.orig.height, last = st.lastP;
+    const raw = pointerXY(e), w = st.orig.width, h2 = st.orig.height, last = st.lastP;
+    const p = st.sp ? { x: st.sp.x + (raw.x - st.sp.x) * 0.55, y: st.sp.y + (raw.y - st.sp.y) * 0.55 } : raw; st.sp = p;      // сглаживание: дрожь пальца не рисует лишнего
     if (last) { const dist = Math.hypot((p.x - last.x) * w, (p.y - last.y) * h2), n = Math.max(1, Math.ceil(dist / (brushR() * 0.4))); for (let i = 1; i <= n; i++) dabAt({ x: last.x + (p.x - last.x) * i / n, y: last.y + (p.y - last.y) * i / n }); }
     else dabAt(p);
-    st.lastP = p; refreshSoon(); showLoupe(e, p, brushR());
+    st.lastP = p; refreshSoon(); showLoupe(e, raw, brushR());
   };
 
   // точки: глаза и уголки рта
@@ -448,7 +474,7 @@ function showEditToy(toy, isNew) {
     if (!puppet || !puppet.ready || !st.orig) return;
     stage.setPointerCapture(e.pointerId);
     const p = pointerXY(e);
-    if (st.mode === 'erase' || st.mode === 'restore') { pushHist(); st.drawing = true; st.lastP = null; paintTo(e); return; }
+    if (st.mode === 'erase' || st.mode === 'restore') { pushHist(); st.drawing = true; st.lastP = null; st.sp = null; paintTo(e); return; }
     if (st.step < 5) { st.drag = { place: true, p }; showLoupe(e, p, 0); return; }
     const pts = ptsOf(); if (!pts.length) return;
     pts.sort((a, b) => Math.hypot(a.q.x - p.x, a.q.y - p.y) - Math.hypot(b.q.x - p.x, b.q.y - p.y));
@@ -460,7 +486,7 @@ function showEditToy(toy, isNew) {
     if (st.drag) { const p = pointerXY(e); st.drag.p = p; if (st.drag.k) setPt(st.drag.k, p); showLoupe(e, p, 0); }
   });
   const endPtr = () => {
-    if (st.drawing) { st.drawing = false; st.lastP = null; refresh(); }
+    if (st.drawing) { st.drawing = false; st.lastP = null; st.sp = null; st.netCache = null; refresh(); }
     if (st.drag) { const d = st.drag; st.drag = null; if (d.place) commitStep(d.p); else upStatus(); }
     hideLoupe();
   };
@@ -485,7 +511,7 @@ function showEditToy(toy, isNew) {
   }
   const mkMode = (k, label) => (modeBtns[k] = h('button', { class: 'btn sm' + (k === st.mode ? '' : ' alt'), onclick: () => setMode(k) }, label));
 
-  const tolIn = h('input', { type: 'range', min: 10, max: 100, step: 2, value: st.tol, onchange: e => { st.tol = +e.target.value; runAuto(); } });
+  const tolIn = h('input', { type: 'range', min: 10, max: 100, step: 2, value: st.tol, onchange: e => { st.tol = +e.target.value; sensChanged(); } });
   const brushIn = h('input', { type: 'range', min: 6, max: 80, step: 2, value: st.brush, oninput: e => { st.brush = +e.target.value; } });
   const zoomIn = h('input', { type: 'range', min: 2, max: 8, step: 1, value: st.zoom, oninput: e => { st.zoom = +e.target.value; } });
   const jawIn = h('input', { type: 'range', min: 0.5, max: 1.7, step: 0.05, value: toy.jaw == null ? 1 : toy.jaw, oninput: e => { toy.jaw = +e.target.value; } });
@@ -540,13 +566,14 @@ function showEditToy(toy, isNew) {
         h('div', { class: 'row wrap', style: 'margin-top:8px' }, mkMode('eyes', '👆 Глаза и рот'), mkMode('erase', '🧽 Стереть'), mkMode('restore', '✏ Вернуть'), h('button', { class: 'btn alt sm', onclick: undo }, '↩ Отмена'), h('button', { class: 'btn ok sm', onclick: test }, '▶ Проверить'))),
       h('div', { class: 'card' },
         h('b', {}, 'Вырезание фона'),
-        h('div', { class: 'hint' }, 'Игрушка отделяется от фона, и двигается уже сама игрушка, а не вся фотография.'),
+        h('div', { class: 'hint' }, 'Игрушка отделяется от фона, и двигается уже сама игрушка, а не вся фотография. Умное вырезание работает без интернета (первый раз может занять несколько секунд).'),
         h('div', { class: 'row wrap' },
           h('button', { class: 'btn sm', onclick: runAuto }, '✂ Вырезать автоматически'),
           h('button', { class: 'btn alt sm', onclick: () => { pushHist(); st.mask = null; st.seeds = null; refresh(); toast('Фон возвращён'); } }, 'Без вырезания')),
         h('label', { class: 'f' }, 'Чувствительность (выше — убирает больше фона)'), tolIn,
         h('div', { class: 'hint', style: 'margin-top:10px' }, 'Вручную: выберите «🧽 Стереть» или «✏ Вернуть» над фото и ведите пальцем — над пальцем появится лупа. Если лень доводить края: проведите грубо кистью «Вернуть» по игрушке и «Стереть» по фону, затем нажмите «Уточнить» — край подгонится сам, а закрашенное останется.'),
         h('div', { class: 'row wrap' }, h('button', { class: 'btn sm', onclick: runRefine }, '✨ Уточнить по мазкам')),
+        h('label', { class: 'row', style: 'gap:8px;align-items:center;margin-top:8px' }, h('input', { type: 'checkbox', checked: true, onchange: e => { st.smart = e.target.checked; } }), h('span', {}, 'Умная кисть (не заходит на другой цвет, меньше случайно стирает)')),
         h('label', { class: 'f' }, 'Размер кисти'), brushIn,
         h('label', { class: 'f' }, 'Увеличение лупы (×)'), zoomIn),
       h('div', { class: 'card' },
