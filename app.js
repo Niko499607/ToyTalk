@@ -6,7 +6,7 @@ const LANGS = { ru: { code: 'ru-RU', name: 'Русский' }, en: { code: 'en-U
 const SR_FALLBACK = ['sr', 'hr', 'bs', 'sl'];
 const MAX_REC_MS = 12000;
 
-const VERSION = '2.4';
+const VERSION = '2.5';
 // Меню: сюда добавляются новые режимы и функции. ready:false — пока «Скоро»; parent:true — только для родителей (удержание).
 const FEATURES = [
   { id: 'toys', icon: '🧸', label: 'Игрушки', ready: true },
@@ -108,14 +108,15 @@ function pickVoice(lang, toy) {
   const want = toy && toy.vname && toy.vname[lang];
   if (want) { const v = voices.find(x => (x.voiceURI || x.name) === want); if (v) return v; }
   const code = LANGS[lang].code.toLowerCase();
-  let v = voices.find(x => vnorm(x) === code);
+  const loc = (a, b) => (b.localService ? 1 : 0) - (a.localService ? 1 : 0);   // голоса, которые работают без интернета — в первую очередь
+  let v = voices.filter(x => vnorm(x) === code).sort(loc)[0];
   if (v) return v;
-  return voicesFor(lang)[0] || null;
+  return voicesFor(lang).sort(loc)[0] || null;
 }
 
 let talkSafety = null, speechWarm = false, speakId = 0;
 // «прогрев» синтезатора при первом касании — первая фраза иначе стартует с заметной задержкой
-function warmSpeech() { if (speechWarm || !window.speechSynthesis) return; speechWarm = true; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { } }
+function warmSpeech() { if (speechWarm || !window.speechSynthesis) return; speechWarm = true; try { loadVoices(); speechSynthesis.resume(); } catch (e) { } }
 document.addEventListener('pointerdown', warmSpeech, { once: true, capture: true });
 
 function stopSpeech() { speakId++; clearTimeout(talkSafety); try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { } Voice.stop(true); }
@@ -143,19 +144,42 @@ function speak(phrase, toy, pp, onDone) {
   const lip = () => { if (!started || finished || !mine()) return; const s = sync.sample(performance.now()); pp && pp.drive(s.o, s.w, s.r); raf = requestAnimationFrame(lip); };
   const begin = () => { if (started || finished || !mine()) return; started = true; sync.start(); pp && pp.talk(true); lip(); };   // рот начинает двигаться, когда звук реально пошёл
   const end = () => { cancelAnimationFrame(raf); clearTimeout(startFallback); if (mine()) pp && pp.talk(false); done(); };
-  talkSafety = setTimeout(end, est + 4000);           // страховка, если озвучка не сообщит о конце
+  talkSafety = setTimeout(end, est + 8000);           // страховка, если озвучка не сообщит о конце
   startFallback = setTimeout(begin, 1500);            // если озвучка не сообщит о начале
   if (!window.speechSynthesis) { clearTimeout(startFallback); begin(); setTimeout(end, est); return; }
-  try {
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = LANGS[lang].code;
-    const v = pickVoice(lang, toy); if (v) u.voice = v;
-    u.pitch = clamp(toy ? toy.pitch : 1.5, 0.1, 2);
-    u.rate = rate;
-    u.onstart = begin; u.onboundary = e => { if (started && mine()) { sync.boundary(e.charIndex || 0); pp && pp.beat(); } };
-    u.onend = end; u.onerror = end;
-    speechSynthesis.speak(u);
-  } catch (e) { begin(); setTimeout(end, est); }
+  /* Озвучка с запасными попытками: 0 — выбранный голос; 1 — голос по умолчанию для языка; 2 — просто голос по умолчанию.
+     Так фраза прозвучит, даже если выбранный голос «молчит» (сетевой голос без интернета, удалённый голос, зависшая очередь). */
+  let attempt = 0, startTimer = 0;
+  const fire = () => {
+    if (finished || !mine()) return;
+    try {
+      const ss = speechSynthesis;
+      try { ss.cancel(); ss.resume(); } catch (e) { }
+      const u = new SpeechSynthesisUtterance(text);
+      if (attempt < 2) u.lang = LANGS[lang].code;
+      if (attempt === 0) { const v = pickVoice(lang, toy); if (v) u.voice = v; }
+      u.pitch = clamp(toy ? toy.pitch : 1.5, 0.1, 2);
+      u.rate = rate;
+      u.onstart = () => { clearTimeout(startTimer); begin(); };
+      u.onboundary = e => { if (started && mine()) { sync.boundary(e.charIndex || 0); pp && pp.beat(); } };
+      u.onend = () => { clearTimeout(startTimer); end(); };
+      u.onerror = e => {
+        const code = e && e.error;
+        if (code === 'canceled' || code === 'interrupted') return;
+        clearTimeout(startTimer);
+        if (!started && attempt < 2) { attempt++; setTimeout(fire, 80); } else { speechFail(code); end(); }
+      };
+      window.__utt = u;                                   // держим ссылку: иначе Chrome может «потерять» фразу
+      setTimeout(() => { if (!finished && mine()) { try { ss.speak(u); } catch (e) { } } }, 70);   // пауза после cancel() — иначе часть телефонов молчит
+      startTimer = setTimeout(() => { if (!started && !finished && mine()) { if (attempt < 2) { attempt++; fire(); } else { speechFail('no-start'); } } }, 2500);
+    } catch (e) { begin(); setTimeout(end, est); }
+  };
+  fire();
+}
+let failToastAt = 0;
+function speechFail(code) {                               // один раз в минуту подсказываем причину, а не молчим
+  if (Date.now() - failToastAt < 60000) return; failToastAt = Date.now();
+  toast('Нет звука от голоса телефона' + (code ? ' (' + code + ')' : '') + '. Проверьте «Синтез речи» в настройках или запишите голос кнопкой 🎙');
 }
 
 /* ---------------- фото ---------------- */
@@ -606,6 +630,7 @@ function renderVoice(body) {
   body.append(h('div', { class: 'card' }, h('b', {}, 'Свой голос'),
     h('div', { class: 'hint' }, 'К любой фразе (у игрушки или в «Общих фразах») можно записать живой голос кнопкой 🎙: папа, мама или сам ребёнок. Запись обрезается, выравнивается по громкости и звучит «игрушечным» голосом — высоту задаёте в настройках игрушки. Рот двигается по настоящему звуку.'),
     h('div', { class: 'hint' }, Voice.supported() ? 'Запись голоса на этом устройстве поддерживается.' : 'Запись голоса на этом устройстве недоступна.')));
+  if (window.speechSynthesis && !voices.length) body.append(h('div', { class: 'msg warn' }, 'Телефон не сообщил ни одного голоса. Откройте «Синтез речи» в настройках и установите голосовые данные для русского языка — или используйте записи голоса 🎙.'));
   if (!window.speechSynthesis) { body.append(h('div', { class: 'msg warn' }, 'Этот браузер не умеет озвучивать текст. Игрушки будут двигаться, но молча — используйте записи голоса.')); return; }
   const sample = { ru: 'Привет, давай играть!', en: "Hello, let's play!", sr: 'Zdravo, hajde da se igramo!' };
   body.append(h('div', { class: 'hint' }, 'Проверьте, как звучат языки на этом телефоне. Если для языка нет голоса, установите его в настройках Android: «Синтез речи» → Google → «Установить голосовые данные».'));

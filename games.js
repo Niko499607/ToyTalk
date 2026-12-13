@@ -156,15 +156,27 @@ const Games = (() => {
   }
 
   /* ================= 3. ПРЯТКИ ================= */
+  const DECO = {
+    bush: '<svg viewBox="0 0 100 100"><ellipse cx="50" cy="72" rx="50" ry="28" fill="#2f8a3a"/><circle cx="24" cy="58" r="26" fill="#3fa143"/><circle cx="76" cy="56" r="27" fill="#3a9a40"/><circle cx="50" cy="42" r="32" fill="#4fb64d"/><circle cx="40" cy="36" r="4" fill="#e8584f"/><circle cx="62" cy="52" r="4" fill="#e8584f"/><circle cx="30" cy="62" r="4" fill="#e8584f"/></svg>',
+    rock: '<svg viewBox="0 0 100 100"><path d="M2 100 C0 60 18 22 50 18 C82 22 100 60 98 100Z" fill="#8c8f99"/><path d="M14 100 C14 66 28 38 50 32 C40 50 36 76 40 100Z" fill="#a7aab4"/><path d="M62 100 C70 80 78 60 90 52 C94 66 96 84 96 100Z" fill="#767985"/></svg>',
+    hay: '<svg viewBox="0 0 100 100"><path d="M2 100 C2 50 24 14 50 14 C76 14 98 50 98 100Z" fill="#e9c24d"/><path d="M10 78 H90 M18 58 H82 M30 38 H70" stroke="#c99a2e" stroke-width="3" fill="none"/><path d="M30 100 L38 14 M62 100 L56 14" stroke="#d6aa3a" stroke-width="2" fill="none"/></svg>',
+    house: '<svg viewBox="0 0 100 100"><rect x="6" y="46" width="88" height="54" fill="#f08a5d"/><path d="M0 50 L50 6 L100 50Z" fill="#b5533c"/><rect x="40" y="62" width="20" height="38" fill="#6b3b2a"/><rect x="14" y="58" width="16" height="16" fill="#cfeaff" stroke="#fff" stroke-width="3"/><rect x="70" y="58" width="16" height="16" fill="#cfeaff" stroke="#fff" stroke-width="3"/></svg>',
+    tent: '<svg viewBox="0 0 100 100"><path d="M0 100 L26 18 H74 L100 100Z" fill="#e6504f"/><path d="M26 18 L36 100 M74 18 L64 100 M50 18 V100" stroke="#fff" stroke-width="5" fill="none" opacity=".85"/><path d="M38 100 L50 52 L62 100Z" fill="#7a2a2a"/><circle cx="50" cy="14" r="6" fill="#ffd34d"/></svg>',
+    tree: '<svg viewBox="0 0 100 100"><rect x="38" y="70" width="24" height="30" rx="4" fill="#8a5a3a"/><ellipse cx="50" cy="48" rx="50" ry="46" fill="#3c9a45"/><circle cx="28" cy="50" r="22" fill="#47ab4d"/><circle cx="72" cy="46" r="22" fill="#47ab4d"/><circle cx="50" cy="26" r="22" fill="#53bb55"/><circle cx="36" cy="30" r="4" fill="#ff7a7a"/><circle cx="66" cy="62" r="4" fill="#ff7a7a"/></svg>'
+  };
   function hide(toy, lv) {
-    lv = lv || lvl('hide'); const nsp = lv >= 5 ? 5 : lv >= 3 ? 4 : 3, goal = Math.min(7, 3 + (lv >> 1)), xs = nsp === 3 ? [0.2, 0.5, 0.8] : nsp === 4 ? [0.14, 0.38, 0.62, 0.86] : [0.1, 0.3, 0.5, 0.7, 0.9], em = shuffle(['🌳', '⛺', '🌲', '🏠', '🌻', '🪨', '🛖', '🌴']).slice(0, nsp);
-    const sc = scene(toy, { bg: 'meadow', scale: 0.3, floor: 0.8 }), pp = sc.pp; let round = 0, found = 0, spot = 0, lock = true, spots = [];
+    lv = lv || lvl('hide'); const nsp = lv >= 5 ? 5 : lv >= 3 ? 4 : 3, goal = Math.min(7, 3 + (lv >> 1)), xs = nsp === 3 ? [0.2, 0.5, 0.8] : nsp === 4 ? [0.14, 0.38, 0.62, 0.86] : [0.1, 0.3, 0.5, 0.7, 0.9], em = shuffle(Object.keys(DECO)).slice(0, nsp);
+    const sc = scene(toy, { bg: 'meadow', scale: nsp === 3 ? 0.27 : nsp === 4 ? 0.23 : 0.2, floor: 0.8 }), pp = sc.pp; let round = 0, found = 0, spot = 0, lock = true, spots = [];
     sc.hud('Ур. ' + lv + '  🔎 0/' + goal);
+    const size = () => { const tw = (pp.bb.x1 - pp.bb.x0) * pp.Wp * pp.xf.s, th = (pp.bb.y1 - pp.bb.y0) * pp.Hp * pp.xf.s; return Math.max(th * 1.45, tw * 1.5, 90); };
     const build = () => {
-      spots.forEach(s => s.remove()); spots = xs.map((x, i) => { const e = h('div', { class: 'gspot' }, em[i]); e.style.left = x * 100 + '%'; e.addEventListener('pointerdown', ev => { ev.preventDefault(); tap(i); }); sc.layer.append(e); return e; });
+      spots.forEach(s => s.remove()); spots = xs.map((x, i) => { const e = h('div', { class: 'gspot deco' }); e.innerHTML = DECO[em[i]]; e.style.left = x * 100 + '%'; e.style.width = e.style.height = '110px'; e.addEventListener('pointerdown', ev => { ev.preventDefault(); tap(i); }); sc.layer.append(e); return e; });
     };
     const start = async () => {
-      lock = true; pp.xf.flip = false; spots.forEach(s => s.classList.remove('gone')); await sleep(600);
+      lock = true; pp.xf.flip = false; spots.forEach(s => s.classList.remove('gone'));
+      for (let k = 0; k < 30 && !(pp.ready && pp.cw); k++) await sleep(100);
+      const sz = size() + 'px'; spots.forEach(s => { s.style.width = s.style.height = sz; });
+      await sleep(600);
       spot = Math.floor(Math.random() * nsp); pp.goto(xs[spot] - 0.5, 0, 1100, () => { lock = false; });
     };
     const tap = async i => {
@@ -429,61 +441,102 @@ const Games = (() => {
 
   /* ================= 9. НАРЯДИ ИГРУШКУ ================= */
   function dress(toy) {
-    const sc = scene(toy, { bg: 'party', scale: 0.62, floor: 0.7 }), pp = sc.pp; let worn = 0, praised = false;
+    const sc = scene(toy, { bg: 'party', scale: 0.6, floor: 0.66 }), pp = sc.pp; let worn = 0, praised = false;
     sc.hud('🎩 0');
-    const ITEMS = [{ e: '🎩', dx: 0, dy: -1.9, sz: 2.4 }, { e: '👑', dx: 0, dy: -1.7, sz: 2.2 }, { e: '🎀', dx: 1.6, dy: -1.4, sz: 1.7 }, { e: '🕶️', dx: 0, dy: 0.05, sz: 2.6 }, { e: '🌸', dx: -1.6, dy: -1.4, sz: 1.7 }, { e: '🧣', dx: 0, dy: 3.1, sz: 3.0 }];
-    const anchor = () => { const eyes = toy.eyes || []; let m, d; if (eyes.length >= 2) { m = { x: (eyes[0].x + eyes[1].x) / 2, y: (eyes[0].y + eyes[1].y) / 2 }; d = Math.hypot((eyes[1].x - eyes[0].x) * pp.Wp, (eyes[1].y - eyes[0].y) * pp.Hp); } else { m = { x: (pp.bb.x0 + pp.bb.x1) / 2, y: pp.bb.y0 + (pp.bb.y1 - pp.bb.y0) * 0.28 }; d = pp.Wp * 0.18; } return { m, d: d * pp.xf.s }; };
-    const tray = h('div', { class: 'gtray dress' }); sc.layer.append(tray); const on = [];
+    const ITEMS = [{ e: '🎩', slot: 'head' }, { e: '👑', slot: 'head' }, { e: '👒', slot: 'head' }, { e: '🎀', slot: 'earR' }, { e: '🌸', slot: 'earL' }, { e: '🕶️', slot: 'eyes' }, { e: '👓', slot: 'eyes' }, { e: '🧣', slot: 'neck' }];
+    const geo = () => {
+      const bb = pp.bb, eyes = toy.eyes || [], bw = bb.x1 - bb.x0, bh = bb.y1 - bb.y0, s = pp.xf.s; let ex, ey, d;
+      if (eyes.length >= 2) { ex = (eyes[0].x + eyes[1].x) / 2; ey = (eyes[0].y + eyes[1].y) / 2; d = Math.hypot((eyes[1].x - eyes[0].x) * pp.Wp, (eyes[1].y - eyes[0].y) * pp.Hp) * s; }
+      else if (eyes.length === 1) { ex = eyes[0].x; ey = eyes[0].y; d = bw * pp.Wp * s * 0.25; }
+      else { ex = (bb.x0 + bb.x1) / 2; ey = bb.y0 + bh * 0.3; d = bw * pp.Wp * s * 0.25; }
+      return { bb, ex, ey, d, bw, bh, pw: bw * pp.Wp * s, ph: bh * pp.Hp * s };
+    };
+    const place = (slot, g) => {
+      const U = (u, v) => pp.uvToScreen(u, v), bb = g.bb, cl = (v, a, b) => Math.max(a, Math.min(b, v)); let p, size, dy = 0;
+      switch (slot) {
+        case 'head': size = cl(g.d * 2.8, g.pw * 0.38, g.pw * 0.7); p = U((bb.x0 + bb.x1) / 2, bb.y0 + g.bh * 0.07); dy = -size * 0.22; break;
+        case 'earR': size = cl(g.d * 1.5, g.pw * 0.22, g.pw * 0.34); p = U(bb.x0 + g.bw * 0.76, bb.y0 + g.bh * 0.1); break;
+        case 'earL': size = cl(g.d * 1.5, g.pw * 0.22, g.pw * 0.34); p = U(bb.x0 + g.bw * 0.24, bb.y0 + g.bh * 0.1); break;
+        case 'eyes': size = cl(g.d * 1.6, g.pw * 0.26, g.pw * 0.6); p = U(g.ex, g.ey); dy = size * 0.02; break;
+        default: size = cl(g.pw * 0.62, 40, 400); p = U(g.ex, g.ey + (bb.y1 - g.ey) * 0.42); break;
+      }
+      return { x: p.x, y: p.y + dy, size };
+    };
+    const tray = h('div', { class: 'gtray dress' }); sc.layer.append(tray); const slots = {};
     const mkTray = it => {
-      const t = h('div', { class: 'gfood' }, it.e); tray.append(t);
+      const t = h('div', { class: 'gfood' }, it.e); t.dataset.slot = it.slot; tray.append(t);
       dragify(t, {
         start: e => { t.classList.add('drag'); t.style.position = 'fixed'; t.style.zIndex = 30; mv(e); }, move: mv,
         end: e => {
           t.classList.remove('drag'); t.style.position = ''; t.style.zIndex = ''; t.style.left = t.style.top = '';
-          const r = sc.root.getBoundingClientRect(), a = anchor(), c = pp.uvToScreen(a.m.x, a.m.y);
-          if (Math.hypot(e.clientX - r.left - c.x, e.clientY - r.top - c.y + a.d) < Math.max(sc.W() * 0.34, a.d * 4)) { t.remove(); wear(it); sfx.ding(); }
+          if (!pp.ready || !pp.cw) return;
+          const r = sc.root.getBoundingClientRect(), g = geo(), c = pp.uvToScreen((g.bb.x0 + g.bb.x1) / 2, (g.bb.y0 + g.bb.y1) / 2);
+          if (Math.hypot(e.clientX - r.left - c.x, e.clientY - r.top - c.y) < Math.max(g.pw, g.ph) * 0.85 + 30) { t.remove(); wear(it); sfx.ding(); }
         }
       });
       function mv(e) { t.style.left = e.clientX - 34 + 'px'; t.style.top = e.clientY - 34 + 'px'; }
     };
+    const unwear = o => { o.el.remove(); delete slots[o.it.slot]; worn--; sc.hud('🎩 ' + worn); };
     const wear = it => {
-      const el = h('div', { class: 'gworn' }, it.e); sc.layer.append(el); const o = { it, el }; on.push(o); worn++; sc.hud('🎩 ' + worn); pp.poke();
-      el.addEventListener('pointerdown', ev => { ev.preventDefault(); el.remove(); on.splice(on.indexOf(o), 1); worn--; sc.hud('🎩 ' + worn); sfx.boop(); mkTray(it); });
-      if (worn >= 3 && !praised) { praised = true; sc.burst(sc.W() / 2, sc.H() * 0.35, ['✨', '💖', '🎉']); pp.spin(); sfx.win(); sc.say(); }
+      if (slots[it.slot]) { const old = slots[it.slot]; unwear(old); mkTray(old.it); }
+      const el = h('div', { class: 'gworn' }, it.e); sc.layer.append(el); const o = { it, el }; slots[it.slot] = o; worn++; sc.hud('🎩 ' + worn); pp.poke();
+      el.addEventListener('pointerdown', ev => { ev.preventDefault(); unwear(o); sfx.boop(); mkTray(it); });
+      if (worn >= 3 && !praised) { praised = true; sc.burst(sc.W() / 2, sc.H() * 0.3, ['✨', '💖', '🎉']); pp.spin(); sfx.win(); sc.say(); }
     };
     ITEMS.forEach(mkTray);
-    sc.loop(() => { if (!pp.ready || !pp.cw) return; const a = anchor(); on.forEach(({ it, el }) => { const c = pp.uvToScreen(a.m.x, a.m.y), fl = pp.xf.flip ? -1 : 1; el.style.fontSize = a.d * it.sz + 'px'; el.style.transform = `translate(${c.x + it.dx * a.d * fl}px,${c.y + it.dy * a.d}px) translate(-50%,-50%) rotate(${pp.xf.r}rad)`; }); });
+    sc.loop(() => {
+      if (!pp.ready || !pp.cw) return; const g = geo();
+      Object.values(slots).forEach(({ it, el }) => { const p = place(it.slot, g); el.style.fontSize = p.size + 'px'; el.style.transform = `translate(${p.x}px,${p.y}px) translate(-50%,-50%) rotate(${pp.xf.r}rad)`; });
+    });
   }
 
   /* ================= 10. СПОКОЙНОЙ НОЧИ ================= */
   function bed(toy) {
-    const sc = scene(toy, { bg: 'night', scale: 0.55, floor: 0.72 }), pp = sc.pp; let lampOff = false, covered = false, asleep = false;
-    sc.hud('🌙');
-    const night = h('div', { class: 'gnight' }); const moon = h('div', { class: 'gmoon' }, '🌙');
-    const lamp = h('div', { class: 'glamp pulse' }, '💡'), blanket = h('div', { class: 'gblanket pulse' }, h('span', {}, '🛏️'));
-    sc.layer.append(night, moon, lamp, blanket);
-    const state2 = () => { lamp.classList.toggle('pulse', !lampOff); blanket.classList.toggle('pulse', lampOff && !covered); };
-    lamp.addEventListener('pointerdown', e => { e.preventDefault(); lampOff = !lampOff; night.style.opacity = lampOff ? 0.6 : 0; sfx.boop(); state2(); tryAsleep(); });
+    const sc = scene(toy, { bg: 'party', scale: 0.55, floor: 0.7 }), pp = sc.pp; let lampOff = false, covered = false, asleep = false, ready = false, wakeFn = null;
+    sc.hud('🌙 0/2');
+    const D = (cls, html) => { const e = h('div', { class: cls }); if (html) e.innerHTML = html; return e; };
+    const head = D('gb-head'), pillow = D('gb-pillow'), foot = D('gb-foot'), blanket = D('gb-blanket pulse'), night = D('gb-night'), stars = D('gb-stars');
+    sc.root.insertBefore(head, sc.host); sc.root.insertBefore(pillow, sc.host);
+    for (let i = 0; i < 16; i++) { const s = D('gb-star'); s.style.left = rnd(3, 95) + '%'; s.style.top = rnd(3, 38) + '%'; s.style.animationDelay = rnd(0, 3) + 's'; s.style.fontSize = rnd(8, 16) + 'px'; s.textContent = '✦'; stars.append(s); }
+    const moon = D('gb-moon', '<svg viewBox="0 0 100 100"><path d="M62 6a44 44 0 1 0 34 66A36 36 0 1 1 62 6z" fill="#ffe9a0"/></svg>');
+    const lamp = D('gb-lamp pulse', '<div class="gb-glow"></div><svg viewBox="0 0 80 110"><path d="M18 8h44l12 46H6z" fill="#ffd84d" stroke="#d9a520" stroke-width="3" stroke-linejoin="round"/><rect x="36" y="54" width="8" height="34" fill="#9a8a7a"/><ellipse cx="40" cy="96" rx="22" ry="9" fill="#b49a82"/></svg>');
+    blanket.innerHTML = '<div class="gb-fold"></div>';
+    sc.layer.append(foot, blanket, night, stars, moon, lamp);
+    const wake = h('button', { class: 'gb-sun', 'aria-label': 'Разбудить' }, '☀️'); wake.style.display = 'none'; sc.layer.append(wake);
+    let L = null;
+    const layout = () => {
+      const bb = pp.bb, s = pp.xf.s, pw = (bb.x1 - bb.x0) * pp.Wp * s, ph = (bb.y1 - bb.y0) * pp.Hp * s, c = pp.uvToScreen((bb.x0 + bb.x1) / 2, bb.y1), F = c.y, X = c.x;
+      L = { pw, ph, F, X }; const bw = Math.min(sc.W() * 0.98, pw * 1.75), px = v => v + 'px';
+      const set = (e, l, t, w, hh) => { e.style.left = px(l); e.style.top = px(t); e.style.width = px(w); e.style.height = px(hh); };
+      set(head, X - bw / 2, F - ph * 0.82, bw, ph * 0.95); set(pillow, X - pw * 0.55, F - ph * 0.86, pw * 1.1, ph * 0.4); set(foot, X - bw / 2 - 6, F - ph * 0.1, bw + 12, ph * 0.34);
+      const Bw = pw * 1.4, Bh = ph * 0.46; blanket.style.width = px(Bw); blanket.style.height = px(Bh); L.Bw = Bw; L.Bh = Bh; L.bx = X; L.by = F - ph * 0.27;
+      if (!covered) putBlanket(sc.W() - 66, sc.H() - 70, Math.max(0.2, 100 / Bw)); else putBlanket(L.bx, L.by, 1);
+      moon.style.right = '12%'; ready = true;
+    };
+    const putBlanket = (x, y, k) => { blanket.style.left = x + 'px'; blanket.style.top = y + 'px'; blanket.style.setProperty('--k', k); };
+    const upd = () => { const n = (lampOff ? 1 : 0) + (covered ? 1 : 0); sc.hud(asleep ? '💤' : '🌙 ' + n + '/2'); lamp.classList.toggle('pulse', !lampOff); blanket.classList.toggle('pulse', !covered && lampOff); night.style.opacity = lampOff ? 1 : 0; stars.style.opacity = lampOff ? 1 : 0; lamp.classList.toggle('off', lampOff); };
+    lamp.addEventListener('pointerdown', e => { e.preventDefault(); if (asleep) return; lampOff = !lampOff; sfx.boop(); upd(); tryAsleep(); });
     dragify(blanket, {
-      start: e => { blanket.style.transition = 'none'; mv(e); }, move: mv,
+      start: e => { if (asleep || !ready) return false; blanket.classList.add('lift'); blanket.classList.remove('pulse'); mv(e, 0.7); }, move: e => mv(e, 0.7),
       end: e => {
-        const r = sc.root.getBoundingClientRect(); blanket.style.transition = '';
-        if (e.clientY - r.top < sc.H() * 0.78 && Math.abs(e.clientX - r.left - sc.W() / 2) < sc.W() * 0.34) { covered = true; blanket.classList.add('on'); blanket.style.left = '50%'; blanket.style.top = sc.H() * 0.62 + 'px'; sfx.whoosh(); tryAsleep(); }
-        else { covered = false; blanket.classList.remove('on'); blanket.style.left = blanket.style.top = ''; }
-        state2();
+        blanket.classList.remove('lift'); if (asleep || !ready) return; const r = sc.root.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+        blanket.classList.add('ret'); setTimeout(() => blanket.classList.remove('ret'), 400);
+        if (Math.hypot(x - L.X, y - (L.F - L.ph * 0.5)) < L.ph * 0.8) { covered = true; putBlanket(L.bx, L.by, 1); sfx.whoosh(); sc.pp.poke(); }
+        else { covered = false; putBlanket(sc.W() - 66, sc.H() - 70, Math.max(0.2, 100 / L.Bw)); }
+        upd(); tryAsleep();
       }
     });
-    function mv(e) { const r = sc.root.getBoundingClientRect(); blanket.style.left = e.clientX - r.left + 'px'; blanket.style.top = e.clientY - r.top + 'px'; }
+    function mv(e, k) { const r = sc.root.getBoundingClientRect(); putBlanket(e.clientX - r.left, e.clientY - r.top, k); }
     const tryAsleep = async () => {
-      if (asleep || !lampOff || !covered) return; asleep = true; pp.sleep(true); sfx.lullaby();
-      speak({ t: 'Спокойной ночи!', lang: 'ru' }, toy, pp); sc.pp.poke();
-      for (let i = 0; i < 4; i++) { const z = h('div', { class: 'gz' }, '💤'); z.style.left = 54 + i * 3 + '%'; z.style.animationDelay = i * 1.2 + 's'; sc.layer.append(z); setTimeout(() => z.remove(), 6500); }
-      sc.hud('💤');
+      if (asleep || !lampOff || !covered) return; asleep = true; upd(); await sleep(500); pp.sleep(true); sfx.lullaby();
+      speak({ t: 'Спокойной ночи!', lang: 'ru' }, toy, pp);
+      for (let i = 0; i < 5; i++) { const z = D('gb-z'); z.textContent = i % 2 ? 'z' : 'Z'; z.style.left = L.X + L.pw * 0.2 + i * 10 + 'px'; z.style.top = L.F - L.ph * 0.8 + 'px'; z.style.animationDelay = i * 1.1 + 's'; sc.layer.append(z); setTimeout(() => z.remove(), 7000); }
+      setTimeout(() => { if (asleep) wake.style.display = 'block'; }, 2500);
     };
-    sc.root.addEventListener('pointerdown', e => { if (!asleep || e.target.closest('.gback')) return; if (e.target === sc.root || e.target.closest('.ghost') || e.target.classList.contains('glayer')) { /* разбудить касанием */ } });
-    pp.look; 
-    const wake = h('button', { class: 'gbtn alt gwake', onclick: () => { asleep = false; lampOff = false; covered = false; pp.sleep(false); night.style.opacity = 0; blanket.classList.remove('on'); blanket.style.left = blanket.style.top = ''; wake.style.display = 'none'; pp.poke(); pp.spin(); sfx.win(); sc.say(); state2(); sc.hud('🌙'); } }, '☀️ Разбудить');
-    wake.style.display = 'none'; sc.layer.append(wake); setInterval(() => { if (!sc.alive()) return; wake.style.display = asleep ? 'block' : 'none'; }, 500);
+    wake.addEventListener('click', () => { asleep = false; lampOff = false; covered = false; pp.sleep(false); wake.style.display = 'none'; layout(); upd(); pp.poke(); pp.spin(); sfx.win(); sc.say(); sc.burst(sc.W() / 2, sc.H() * 0.3, ['☀️', '✨', '💖']); });
+    upd();
+    (async () => { for (let k = 0; k < 40 && !(pp.ready && pp.cw); k++) await sleep(100); layout(); pp.poke(); })();
+    sc.loop(() => { if (pp.ready && pp.cw && !asleep) { const b = pp.uvToScreen((pp.bb.x0 + pp.bb.x1) / 2, pp.bb.y1); if (L && Math.abs(b.x - L.X) > 2) layout(); } });
   }
 
   /* ---------- меню игр ---------- */
@@ -501,7 +554,11 @@ const Games = (() => {
       h('div', { class: 'gchoose' }, h('div', { class: 'menu-h' }, 'Кто будет играть?'), h('div', { class: 'grid' }, state.toys.map(t => h('button', { class: 'tile', onclick: () => { ov.remove(); start(g, t); } }, h('img', { src: t.cut || t.photo, alt: '' }), h('span', {}, t.name || ' '))))));
     document.body.append(ov);
   }
-  function start(g, toy) { ({ stars, balloons, hide, feed, pair: (t, l) => pair(l), trio: (t, l) => trio(t, l), cups, wash, dress, bed })[g.id](toy); }
-  return { LIST, showGames, sfx };
+  const REG = { stars, balloons, hide, feed, pair: (t, l) => pair(l), trio: (t, l) => trio(t, l), cups, wash, dress, bed };
+  function start(g, toy) { REG[g.id](toy); }
+  /* дополнительные игры (games2.js, games3.js, games4.js) подключаются через register */
+  const register = (entry, fn) => { if (!REG[entry.id]) LIST.push(entry); REG[entry.id] = fn; };
+  const kit = { scene, sfx, tone, AX, rnd, pick, shuffle, sleep, burst, celebrate, dragify, rel, lvl, setLvl, faceCanvas, pieceKinds, pieceEl, EMO, loadImg, showGames };
+  return { LIST, showGames, sfx, register, kit, deco: k => DECO[k] };
 })();
 if (typeof showGamesGlobal === 'undefined') { /* точка входа: Games.showGames() */ }
