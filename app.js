@@ -213,7 +213,7 @@ function showHome() {
   const gear = h('button', { class: 'gear', 'aria-label': 'Для родителей' }, '⚙️');
   bindHold(gear, () => showParent('toys'));
   const menuBtn = h('button', { class: 'gear', 'aria-label': 'Меню', onclick: openMenu }, '☰');
-  const gamesBtn = h('button', { class: 'gear', 'aria-label': 'Игры', onclick: () => Games.showGames() }, '🎮');
+  const gamesBtn = h('button', { class: 'gear', 'aria-label': 'Игры', onclick: () => Games.showGroups() }, '🎮');
   mount(h('div', { class: 'view' }, h('div', { class: 'home-top' }, menuBtn, gamesBtn, gear), grid));
 }
 
@@ -224,7 +224,7 @@ function openMenu() {
     const b = h('button', { class: 'mi' + (f.ready ? '' : ' soon') },
       h('span', { class: 'mi-ic' }, f.icon), h('span', { class: 'mi-t' }, f.label),
       f.parent ? h('span', { class: 'mi-tag' }, '🔒 удерживать') : (f.ready ? null : h('span', { class: 'mi-tag' }, 'скоро')));
-    const go = () => { close(); if (f.id === 'settings') showParent('toys'); else if (f.id === 'about') showParent('about'); else if (f.id === 'toys') showHome(); else if (f.id === 'games') Games.showGames(); };
+    const go = () => { close(); if (f.id === 'settings') showParent('toys'); else if (f.id === 'about') showParent('about'); else if (f.id === 'toys') showHome(); else if (f.id === 'games') Games.showGroups(); };
     if (f.parent) bindHold(b, go);
     else if (f.ready) b.addEventListener('click', go);
     else b.addEventListener('click', () => toast('Скоро! ✨'));
@@ -258,6 +258,33 @@ function showPlay(id) {
   // реакция мгновенная (прыжок и моргание), пока синтезатор речи раскачивается
   stage.addEventListener('pointerdown', e => { pp.poke(); pp.look(e.clientX, e.clientY); if (!busy) say(); });
   setTimeout(() => { if (puppet === pp && !busy) { pp.poke(); say(); } }, 350);
+  /* кнопки действий: ходить, танцевать, махать, прыгать, «попугай» (эхо голоса) */
+  let dn = 0, dancing = false, strolling = false, rec = null;
+  const alive = () => puppet === pp;
+  const act = (name, ms) => { if (!alive() || strolling) return; pp.poke(); pp.act(name, { ms }); };
+  const walk = () => {
+    if (strolling || !pp.cw) return; dancing = false; strolling = true; const x0 = pp.xf.x, y0 = pp.xf.y; const tx = Math.max(-0.14, Math.min(0.14, x0 + (Math.random() < 0.5 ? -1 : 1) * (0.08 + Math.random() * 0.06)));
+    pp.walkTo(tx, y0, () => { if (!alive()) return; pp.act('wave'); setTimeout(() => { if (!alive()) return; pp.walkTo(0, y0, () => { strolling = false; if (alive()) pp.poke(); }); }, 1500); });
+  };
+  const dance = () => { if (strolling) return; if (dancing) { dancing = false; pp.act(null); return; } dancing = true; const names = ['dance1', 'dance2', 'dance3']; const nxt = () => { if (!alive() || !dancing) return; pp.act(names[dn++ % 3], { ms: 4000, done: nxt }); }; nxt(); };
+  const echoStart = async e => {
+    e.preventDefault(); if (rec || busy) return; if (!Voice.supported()) return toast('Запись голоса не поддерживается в этом браузере');
+    stopSpeech(); try { rec = await Voice.record(6000, () => {}); } catch (err) { rec = null; return toast('Нет доступа к микрофону. Разрешите его в настройках браузера.'); }
+    echoBtn.classList.add('rec'); pp.act('nod'); pp.poke();
+  };
+  const echoEnd = async () => {
+    if (!rec) return; const r = rec; rec = null; echoBtn.classList.remove('rec'); let url = null; try { url = await r.stop(); } catch (e) { }
+    if (!url || !alive()) return; busy = true; bubble.textContent = '🦜'; bubble.classList.add('show');
+    Voice.playRec(url, toy.fx != null ? toy.fx : 5, pp, () => { busy = false; clearTimeout(bt); bt = setTimeout(() => bubble.classList.remove('show'), 800); }).catch(() => { busy = false; toast('Не удалось воспроизвести'); });
+  };
+  const echoBtn = h('button', { class: 'pact', 'aria-label': 'Повторюшка' }, '🦜');
+  echoBtn.addEventListener('pointerdown', echoStart); echoBtn.addEventListener('pointerup', echoEnd); echoBtn.addEventListener('pointercancel', echoEnd);
+  const bar = h('div', { class: 'pbar' },
+    h('button', { class: 'pact', 'aria-label': 'Погулять', onclick: walk }, '🚶'),
+    h('button', { class: 'pact', 'aria-label': 'Танцевать', onclick: dance }, '🕺'),
+    h('button', { class: 'pact', 'aria-label': 'Помахать', onclick: () => act('wave', 2400) }, '👋'),
+    h('button', { class: 'pact', 'aria-label': 'Прыгнуть', onclick: () => act('jump', 900) }, '🤸'), echoBtn);
+  stage.parentNode.append(bar);
 }
 
 /* РОДИТЕЛЬСКИЙ РАЗДЕЛ */

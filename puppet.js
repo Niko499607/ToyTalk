@@ -121,6 +121,7 @@ class Puppet {
     this.en = 0; this.prevTo = 0; this.lastOn = 0;
     this.opt = opts;                                       // game: масштаб/пол/без сцены для мини-игр
     this.xf = { x: 0, y: 0, s: 1, r: 0, flip: false }; this.tw = null; this.spinT = -1; this.floppy = null; this.asleep = false; this.lastStep = 0;
+    this.mo = null; this.m = { on: 0, rot: 0, bob: 0, dx: 0, legL: 0, legR: 0, armL: 0, armR: 0, sx: 0 }; this.pose = null; this.pz = { r: 0, x: 0, y: 0 };
     this.gx = 0; this.gy = 0; this.gtx = 0; this.gty = 0; this.nextGaze = performance.now() + 1500; this.lookUntil = 0;   // направление взгляда
     this._rs = () => this.resize();
     window.addEventListener('resize', this._rs);
@@ -322,12 +323,13 @@ class Puppet {
       const q = Math.min(1, (now - this.tw.t0) / this.tw.ms), e = q * q * (3 - 2 * q), xf = this.xf;
       xf.x = this.tw.x0 + (this.tw.x1 - this.tw.x0) * e; xf.y = this.tw.y0 + (this.tw.y1 - this.tw.y0) * e;
       if (Math.abs(this.tw.x1 - this.tw.x0) > 0.01) xf.flip = this.tw.x1 < this.tw.x0;
-      if (q < 1 && this.hop === 0 && t - this.lastStep > 0.26) { this.hopV = 0.42; this.sqV -= 0.35; this.lastStep = t; }
+      if (q < 1 && this.hop === 0 && t - this.lastStep > 0.26 && !(this.mo && this.mo.name === 'walk')) { this.hopV = 0.42; this.sqV -= 0.35; this.lastStep = t; }
       if (q >= 1) { const cb = this.tw.done; this.tw = null; cb && cb(); }
     }
     if (this.spinT >= 0) { const q = (now - this.spinT) / 700; if (q >= 1) { this.spinT = -1; this.xf.r = 0; } else this.xf.r = Math.PI * 2 * (q * q * (3 - 2 * q)); }
     if (this.floppy) { const q = (now - this.floppy.t0) / 1100; if (q >= 1) { this.floppy = null; this.xf.r = 0; } else this.xf.r = this.floppy.dir * 1.35 * Math.sin(Math.min(1, q * 1.15) * Math.PI) * (1 - 0.15 * q); }
     if (this.asleep) { this.blink = 0.96; this.nextBlink = now + 1000; this.sqV += (0.0 - this.sqV) * 0.1; }
+    this.stepMotion(dt, now);
     // взгляд: иногда оглядывается, а если ребёнок коснулся экрана — смотрит туда
     if (now > this.lookUntil && now > this.nextGaze) {
       if (Math.random() < 0.45) { this.gtx = 0; this.gty = 0; } else { this.gtx = (Math.random() - 0.5) * 1.5; this.gty = (Math.random() - 0.5) * 0.8; }
@@ -336,6 +338,47 @@ class Puppet {
     if (this.lookUntil && now > this.lookUntil) { this.lookUntil = 0; this.gtx = 0; this.gty = 0; }
     this.gx += (this.gtx - this.gx) * (1 - Math.exp(-dt * 13)); this.gy += (this.gty - this.gy) * (1 - Math.exp(-dt * 13));
   }
+  /* ---------- движения всего тела: ходьба, танцы, приветствие, прыжок ---------- */
+  // act('walk'|'dance1'|'dance2'|'dance3'|'wave'|'jump'|'nod'|'shake'|'clap'|'sway', {ms}) ; act(null) — остановить
+  act(name, o) {
+    o = o || {};
+    if (!name) { if (this.mo) this.mo.end = performance.now(); return; }
+    const ONE = { wave: 2400, jump: 900, nod: 1100, shake: 1100, clap: 2000 };
+    this.mo = { name, t0: performance.now(), ms: o.ms || ONE[name] || 0, end: 0, done: o.done || null, beat: -1, tune: o.tune !== false };
+  }
+  isActing() { return !!(this.mo && !this.mo.end); }
+  setPose(p) { this.pose = p || null; }    // { r, x, y } — поза лёжа/сидя: поворот (рад) и сдвиг (доли сцены)
+  stepMotion(dt, now) {
+    const m = this.m, mo = this.mo, k = 1 - Math.exp(-dt * 9);
+    let T = { rot: 0, bob: 0, dx: 0, legL: 0, legR: 0, armL: 0, armR: 0, sx: 0 }, on = 0;
+    if (mo) {
+      const el = (now - mo.t0) / 1000, ph = el * (mo.name === 'walk' ? 2.7 : 2.0), S = Math.sin(ph * Math.PI), A = Math.abs(S);
+      if (mo.end) { if (now - mo.end > 260) { const cb = mo.done; this.mo = null; cb && cb(); } }
+      else if (mo.ms && now - mo.t0 > mo.ms) { mo.end = now; }
+      else {
+        on = 1;
+        const beat = Math.floor(ph);
+        if (beat !== mo.beat) { mo.beat = beat; if (mo.name === 'walk' || mo.name === 'dance2' || mo.name === 'dance3') { this.sqV -= 0.28; if (mo.tune) this.stepTick && this.stepTick(mo.name, beat); } }
+        switch (mo.name) {
+          case 'walk': T.rot = S * 0.075; T.bob = A * 0.03; T.legL = Math.max(0, S); T.legR = Math.max(0, -S); T.armL = -S * 0.5; T.armR = S * 0.5; break;
+          case 'sway': case 'dance1': { const q = Math.sin(el * 2.6); T.rot = q * 0.2; T.dx = q * 0.02; T.bob = (1 - Math.cos(el * 5.2)) * 0.008; T.armL = Math.max(0, q) * 1.2 + 0.2; T.armR = Math.max(0, -q) * 1.2 + 0.2; T.legL = Math.max(0, -q) * 0.6; T.legR = Math.max(0, q) * 0.6; break; }
+          case 'dance2': T.bob = A * 0.055; T.rot = S * 0.06; T.armL = A * 1.4; T.armR = A * 1.4; T.legL = Math.max(0, S) * 0.7; T.legR = Math.max(0, -S) * 0.7; break;
+          case 'dance3': { T.rot = Math.sin(el * 11) * 0.22; T.dx = Math.sin(el * 5.5) * 0.012; T.bob = Math.abs(Math.sin(el * 11)) * 0.02; T.armL = 0.5 + Math.sin(el * 11) * 0.9; T.armR = 0.5 - Math.sin(el * 11) * 0.9; if (beat % 6 === 5 && this.spinT < 0 && now - (mo.sp || 0) > 1500) { this.spinT = now; mo.sp = now; } break; }
+          case 'wave': { const q = Math.min(1, el / 0.3); T.armR = q * (1.5 + 0.6 * Math.sin(el * 14)); T.rot = -0.05 * q; T.sx = 0; break; }
+          case 'clap': { T.armL = T.armR = A * 1.2; T.bob = A * 0.01; T.rot = Math.sin(ph * Math.PI * 0.5) * 0.05; break; }
+          case 'jump': { const q = el / 0.9; if (q < 1) { T.bob = Math.sin(q * Math.PI) * 0.12; T.armL = T.armR = Math.sin(q * Math.PI) * 1.4; if (!mo.j) { mo.j = 1; this.sqV -= 0.6; } } break; }
+          case 'nod': T.bob = 0; this.nodX = Math.sin(el * 9) * 0.02 * Math.max(0, 1 - el / 1.1); break;
+          case 'shake': T.rot = Math.sin(el * 14) * 0.12 * Math.max(0, 1 - el / 1.1); break;
+        }
+      }
+    }
+    m.on = on; for (const k2 in T) m[k2] += (T[k2] - m[k2]) * (k2 === 'rot' || k2 === 'bob' ? Math.min(1, k * 1.6) : k);
+    const P = this.pose || { r: 0, x: 0, y: 0 }, pk = 1 - Math.exp(-dt * 4.5), pz = this.pz;
+    pz.r += (P.r - pz.r) * pk; pz.x += ((P.x || 0) - pz.x) * pk; pz.y += ((P.y || 0) - pz.y) * pk;
+  }
+  stepTick(name, beat) { if (Puppet.onBeat) Puppet.onBeat(name, beat); }
+  // пройти (с покачиванием и махом лапок) в точку сцены; fx, fy — смещение в долях сцены
+  walkTo(fx, fy, done) { const xf = this.xf, d = Math.hypot((fx - xf.x) * this.cw, (fy - xf.y) * this.ch) / Math.max(200, this.cw); this.act('walk', { tune: false }); this.goto(fx, fy, Math.max(600, d * 3400), () => { this.act(null); done && done(); }); }
   goto(fx, fy, ms, done) { const xf = this.xf; this.tw = { x0: xf.x, y0: xf.y, x1: fx, y1: fy, t0: performance.now(), ms: Math.max(80, ms || 600), done }; }   // fx, fy — смещение в долях сцены
   spin() { this.spinT = performance.now(); }
   flop() { this.floppy = { t0: performance.now(), dir: Math.random() < 0.5 ? -1 : 1 }; }
@@ -367,7 +410,7 @@ class Puppet {
     const kBlink = 1 - 0.92 * eff;
     const browUp = this.en * 0.011;
     const W = this.Wp, H = this.Hp, ox = this.R.x, oy = this.R.y;
-    const xf = this.xf, xfOn = xf.s !== 1 || xf.r !== 0 || xf.x !== 0 || xf.y !== 0 || xf.flip, xc = Math.cos(xf.r), xs = Math.sin(xf.r), pvx = ox + bx * W, pvy = oy + by * H;
+    const xf = this.xf, mm = this.m, pz = this.pz, xr = xf.r + mm.rot * (xf.flip ? -1 : 1) + pz.r, xox = (xf.x + pz.x) * this.cw + mm.dx * this.cw, xoy = (xf.y + pz.y) * this.ch, xfOn = xf.s !== 1 || xr !== 0 || xox !== 0 || xoy !== 0 || xf.flip, xc = Math.cos(xr), xs = Math.sin(xr), bwh = Math.max(0.05, (bb.x1 - bb.x0) / 2), lg = mm.legL + mm.legR + mm.armL + mm.armR > 0.002, pvx = ox + bx * W, pvy = oy + by * H;
     for (let j = 0; j < R.length; j++) {
       const row = R[j], v0 = row.v;
       for (let i = 0; i < nx; i++) {
@@ -414,9 +457,16 @@ class Puppet {
         u = bx + (u - bx) * sx; v = by + (v - by) * sy;
         u += (this.lean * 1.0) * w * w * hb;
         v += this.nod * w * w;
-        v -= this.hop;
+        v -= this.hop + mm.bob;
+        if (lg) {
+          const sd = Math.max(-1, Math.min(1, (u0 - bx) / (bwh * 0.5))), wl = Math.max(0, 1 - w / 0.32), wl2 = wl * wl;
+          if (wl2 > 0) v -= (mm.legL * (1 - sd) + mm.legR * (1 + sd)) * 0.5 * hb * 0.08 * wl2;
+          const wa = Math.exp(-(((w - 0.55) / 0.2) ** 2)) * sstep(Math.max(0, Math.min(1, (Math.abs(u0 - bx) / bwh - 0.45) / 0.4)));
+          if (wa > 0.01) { const am = u0 < bx ? mm.armL : mm.armR; v -= am * hb * 0.13 * wa; u += (u0 < bx ? -1 : 1) * am * 0.02 * wa; }
+        }
+        if (this.nodX) v += this.nodX * w * w;
         const k = (j * nx + i) * 2; let X = ox + u * W, Y = oy + v * H;
-        if (xfOn) { let dx = X - pvx, dy = Y - pvy; if (xf.flip) dx = -dx; dx *= xf.s; dy *= xf.s; X = pvx + xf.x * this.cw + dx * xc - dy * xs; Y = pvy + xf.y * this.ch + dx * xs + dy * xc; }
+        if (xfOn) { let dx = X - pvx, dy = Y - pvy; if (xf.flip) dx = -dx; dx *= xf.s; dy *= xf.s; X = pvx + xox + dx * xc - dy * xs; Y = pvy + xoy + dx * xs + dy * xc; }
         pos[k] = X; pos[k + 1] = Y;
       }
     }
@@ -428,8 +478,8 @@ class Puppet {
     if (this.edit) {   // шахматка: видно прозрачность вырезанного
       const s = 14; for (let y = 0; y < this.ch; y += s) for (let x = 0; x < this.cw; x += s) { c.fillStyle = ((x / s + y / s) & 1) ? '#e9e9e9' : '#f8f8f8'; c.fillRect(x, y, s, s); }
     } else if (this.opt.bare) {
-      const bb = this.bb, wpx = (bb.x1 - bb.x0) * this.Wp * this.xf.s, k = Math.max(0.4, 1 - this.hop * 2.4);
-      c.fillStyle = `rgba(30,40,60,${0.22 * k})`; c.beginPath();
+      const bb = this.bb, wpx = (bb.x1 - bb.x0) * this.Wp * this.xf.s, k = Math.max(0.4, 1 - this.hop * 2.4), lie = Math.max(0, 1 - Math.abs(this.pz.r) / 0.8);
+      c.fillStyle = `rgba(30,40,60,${0.22 * k * lie})`; c.beginPath();
       c.ellipse(this.R.x + (bb.x0 + bb.x1) / 2 * this.Wp + this.xf.x * this.cw, this.floorY + 4 + this.xf.y * this.ch, wpx * 0.42 * k, 9 * k * this.xf.s, 0, 0, Math.PI * 2); c.fill();
     } else {
       const fy = this.floorY, g = c.createLinearGradient(0, fy - 40, 0, this.ch);

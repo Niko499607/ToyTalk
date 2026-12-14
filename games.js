@@ -540,12 +540,35 @@ const Games = (() => {
   }
 
   /* ---------- меню игр ---------- */
-  function showGames() {
+  /* группы игр: чтобы не всё на одной странице */
+  const GROUPS = [
+    { id: 'toy', icon: '🧸', name: 'С игрушкой', col: '#ffd9a8', ids: ['hide', 'feed', 'wash', 'dress', 'bed', 'doctor', 'soup', 'stroll', 'dance'] },
+    { id: 'think', icon: '🧠', name: 'Думаем', col: '#d4e4ff', ids: ['pair', 'trio', 'puzzle', 'sorter', 'count', 'colors', 'simon', 'shadow', 'cups'] },
+    { id: 'art', icon: '🎨', name: 'Музыка и краски', col: '#ffd6ec', ids: ['draw', 'music', 'animals'] },
+    { id: 'sand', icon: '🏖', name: 'Песок и техника', col: '#fff0b8', ids: ['sandfill', 'sandtrucks', 'train', 'tower'] },
+    { id: 'nature', icon: '🌳', name: 'Природа', col: '#d3f2c4', ids: ['garden', 'flash', 'fishing', 'leeches', 'bees', 'beehide'] },
+    { id: 'skill', icon: '🏃', name: 'Ловкость', col: '#e5d6ff', ids: ['stars', 'balloons', 'basket', 'popup'] }
+  ];
+  let curGroup = null;
+  function showGroups() {
+    curGroup = null;
     const grid = h('div', { class: 'ggrid' });
-    LIST.forEach(g => grid.append(h('button', { class: 'gcardbtn', onclick: () => choose(g) }, h('span', { class: 'gi' }, g.icon), h('span', { class: 'gn' }, g.name), lvl(g.id) > 1 ? h('span', { class: 'glvb' }, 'ур. ' + lvl(g.id)) : '')));
+    const used = new Set(GROUPS.flatMap(g => g.ids)), rest = LIST.filter(g => !used.has(g.id)).map(g => g.id);
+    GROUPS.concat(rest.length ? [{ id: 'more', icon: '✨', name: 'Ещё', col: '#eee', ids: rest }] : []).forEach(gr => {
+      const items = gr.ids.map(id => LIST.find(g => g.id === id)).filter(Boolean);
+      grid.append(h('button', { class: 'gcardbtn ggroup', style: 'background:' + gr.col, onclick: () => showGroup(gr) }, h('span', { class: 'gi' }, gr.icon), h('span', { class: 'gn' }, gr.name), h('span', { class: 'ggi' }, items.slice(0, 5).map(g => g.icon).join(' '))));
+    });
     const back = h('button', { class: 'gback', onclick: showHome, 'aria-label': 'Назад' }, '⬅');
     mount(h('div', { class: 'view gmenu' }, back, h('h1', { class: 'gh' }, 'Игры'), grid));
   }
+  function showGroup(gr) {
+    curGroup = gr;
+    const grid = h('div', { class: 'ggrid' });
+    gr.ids.map(id => LIST.find(g => g.id === id)).filter(Boolean).forEach(g => grid.append(h('button', { class: 'gcardbtn', onclick: () => choose(g) }, h('span', { class: 'gi' }, g.icon), h('span', { class: 'gn' }, g.name), lvl(g.id) > 1 ? h('span', { class: 'glvb' }, 'ур. ' + lvl(g.id)) : '')));
+    const back = h('button', { class: 'gback', onclick: showGroups, 'aria-label': 'Назад' }, '⬅');
+    mount(h('div', { class: 'view gmenu' }, back, h('h1', { class: 'gh' }, gr.icon + ' ' + gr.name), grid));
+  }
+  function showGames() { curGroup ? showGroup(curGroup) : showGroups(); }
   function choose(g) {
     if (!state.toys.length) return toast('Сначала добавьте игрушку (⚙️ → Игрушки)');
     AX();
@@ -559,6 +582,6 @@ const Games = (() => {
   /* дополнительные игры (games2.js, games3.js, games4.js) подключаются через register */
   const register = (entry, fn) => { if (!REG[entry.id]) LIST.push(entry); REG[entry.id] = fn; };
   const kit = { scene, sfx, tone, AX, rnd, pick, shuffle, sleep, burst, celebrate, dragify, rel, lvl, setLvl, faceCanvas, pieceKinds, pieceEl, EMO, loadImg, showGames };
-  return { LIST, showGames, sfx, register, kit, deco: k => DECO[k] };
+  return { LIST, showGames, showGroups, sfx, register, kit, deco: k => DECO[k] };
 })();
 if (typeof showGamesGlobal === 'undefined') { /* точка входа: Games.showGames() */ }
